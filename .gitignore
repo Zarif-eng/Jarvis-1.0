@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+
+# Memory database — personal data, never commit it
+*.db
+*.db-wal
+*.db-shm
+.jarvis/
+
+.DS_Store
+.env
+
+# smoke test output
+smoke_result.txt

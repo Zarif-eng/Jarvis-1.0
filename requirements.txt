@@ -1,0 +1,7 @@
+# The phase 1 core has no third-party dependencies. The local inference path
+# talks to Ollama over plain HTTP using the standard library, so it installs
+# cleanly on a Raspberry Pi or a fresh Windows box with nothing to build.
+#
+# Optional — only needed for the hosted escape hatch (JARVIS_PROVIDER=anthropic):
+#
+#   anthropic>=0.40

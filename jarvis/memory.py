@@ -1,0 +1,277 @@
+"""Durable memory: a fact store and a conversation log, both plain SQLite.
+
+Two stores with different lifetimes. Facts are small, durable, and injected
+into every prompt. Conversation history is large, append-only, and searched
+rather than injected.
+
+Every fact carries its source, a timestamp, and a confidence, so an inference
+that turns out to be wrong can be found and removed instead of quietly
+shaping every future answer.
+"""
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS facts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject     TEXT    NOT NULL DEFAULT 'user',
+    key         TEXT    NOT NULL,
+    value       TEXT    NOT NULL,
+    attrs       TEXT    NOT NULL DEFAULT '{}',
+    source      TEXT    NOT NULL CHECK (source IN ('explicit', 'inferred')),
+    confidence  REAL    NOT NULL DEFAULT 1.0,
+    created_at  TEXT    NOT NULL,
+    updated_at  TEXT    NOT NULL,
+    active      INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_facts_unique
+    ON facts (subject, key, value) WHERE active = 1;
+
+CREATE INDEX IF NOT EXISTS idx_facts_key ON facts (key) WHERE active = 1;
+
+CREATE TABLE IF NOT EXISTS messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    role        TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, id);
+"""
+
+
+def _now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _squash(text):
+    """Lowercase and strip punctuation, for comparing values that differ only
+    in formatting."""
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+@dataclass
+class Fact:
+    id: int
+    subject: str
+    key: str
+    value: str
+    attrs: Dict[str, Any] = field(default_factory=dict)
+    source: str = "explicit"
+    confidence: float = 1.0
+    created_at: str = ""
+    updated_at: str = ""
+
+    def render(self):
+        """One line, as it appears in the system prompt.
+
+        Second person for the user's own facts. Writing "user's sister is
+        Aisha" invites the model to answer "My sister is Aisha" — it reads
+        the possessive as its own.
+        """
+        if self.subject == "user":
+            line = "Your {} is {}".format(self.key, self.value)
+        else:
+            line = "{}'s {} is {}".format(self.subject, self.key, self.value)
+        if self.attrs:
+            extras = ", ".join("{}: {}".format(k, v) for k, v in sorted(self.attrs.items()))
+            line += " ({})".format(extras)
+        if self.source == "inferred":
+            line += "  [inferred, confidence {:.2f}]".format(self.confidence)
+        return line
+
+
+def _row_to_fact(row):
+    try:
+        attrs = json.loads(row["attrs"]) if row["attrs"] else {}
+    except (ValueError, TypeError):
+        attrs = {}
+    if not isinstance(attrs, dict):
+        attrs = {}
+    return Fact(
+        id=row["id"],
+        subject=row["subject"],
+        key=row["key"],
+        value=row["value"],
+        attrs=attrs,
+        source=row["source"],
+        confidence=row["confidence"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+class Memory:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(self.path))
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def close(self):
+        self.db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    # ---- facts -------------------------------------------------------
+
+    def remember(self, key, value, subject="user", attrs=None,
+                 source="explicit", confidence=1.0):
+        """Write a fact, or update it if the same triple already exists.
+
+        An explicit fact is never downgraded to inferred: if the user stated
+        it directly, a later inference of the same thing does not weaken it.
+        """
+        key = key.strip().lower()
+        value = value.strip()
+        subject = (subject or "user").strip().lower()
+        if not key or not value:
+            raise ValueError("key and value are both required")
+        if source not in ("explicit", "inferred"):
+            raise ValueError("source must be 'explicit' or 'inferred'")
+
+        attrs_json = json.dumps(attrs or {}, sort_keys=True)
+        now = _now()
+
+        existing = self.db.execute(
+            "SELECT * FROM facts WHERE subject = ? AND key = ? AND value = ? AND active = 1",
+            (subject, key, value),
+        ).fetchone()
+
+        if existing is not None:
+            merged = dict(json.loads(existing["attrs"] or "{}"))
+            merged.update(attrs or {})
+            keep_explicit = existing["source"] == "explicit"
+            self.db.execute(
+                "UPDATE facts SET attrs = ?, source = ?, confidence = ?, updated_at = ? "
+                "WHERE id = ?",
+                (
+                    json.dumps(merged, sort_keys=True),
+                    "explicit" if keep_explicit else source,
+                    max(existing["confidence"], confidence) if keep_explicit else confidence,
+                    now,
+                    existing["id"],
+                ),
+            )
+            self.db.commit()
+            return self.get(existing["id"])
+
+        cur = self.db.execute(
+            "INSERT INTO facts (subject, key, value, attrs, source, confidence, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (subject, key, value, attrs_json, source, confidence, now, now),
+        )
+        self.db.commit()
+        return self.get(cur.lastrowid)
+
+    def get(self, fact_id):
+        row = self.db.execute(
+            "SELECT * FROM facts WHERE id = ? AND active = 1", (fact_id,)
+        ).fetchone()
+        return _row_to_fact(row) if row else None
+
+    def facts(self, subject=None):
+        sql = "SELECT * FROM facts WHERE active = 1"
+        params = []
+        if subject:
+            sql += " AND subject = ?"
+            params.append(subject.strip().lower())
+        sql += " ORDER BY key, value"
+        return [_row_to_fact(r) for r in self.db.execute(sql, params)]
+
+    def recall(self, query, limit=20):
+        """Substring search across key, value, and attrs."""
+        needle = "%{}%".format((query or "").strip().lower())
+        rows = self.db.execute(
+            "SELECT * FROM facts WHERE active = 1 AND ("
+            "  LOWER(key) LIKE ? OR LOWER(value) LIKE ? OR LOWER(attrs) LIKE ?"
+            ") ORDER BY source = 'explicit' DESC, confidence DESC, key LIMIT ?",
+            (needle, needle, needle, limit),
+        )
+        return [_row_to_fact(r) for r in rows]
+
+    def covers(self, value):
+        """True if some active fact already contains this value.
+
+        Guards the automatic extraction path. Left alone, an extractor will
+        happily turn one sentence into four overlapping rows — sister,
+        sister_name, sister_number, contact_number — and since every fact is
+        injected into every prompt, that bloat is paid on every single turn.
+
+        Comparison strips case and punctuation so "+1 416 555 0142" and
+        "+14165550142" are recognised as the same number.
+        """
+        needle = _squash(value)
+        if not needle:
+            return True
+
+        for fact in self.facts():
+            haystacks = [_squash(fact.value), _squash(json.dumps(fact.attrs))]
+            for hay in haystacks:
+                if not hay:
+                    continue
+                if needle == hay:
+                    return True
+                # Substring matching only for values long enough that an
+                # overlap means something — short ones collide by accident.
+                if len(needle) >= 4 and needle in hay:
+                    return True
+        return False
+
+    def forget(self, fact_id):
+        """Soft-delete. The row stays so a bad inference is auditable."""
+        cur = self.db.execute(
+            "UPDATE facts SET active = 0, updated_at = ? WHERE id = ? AND active = 1",
+            (_now(), fact_id),
+        )
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def prompt_block(self, subject=None):
+        """The facts, rendered for injection into the system prompt."""
+        rows = self.facts(subject=subject)
+        if not rows:
+            return "(nothing recorded yet)"
+        return "\n".join("- " + f.render() for f in rows)
+
+    # ---- conversation log --------------------------------------------
+
+    def log(self, session_id, role, content):
+        self.db.execute(
+            "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (session_id, role, content, _now()),
+        )
+        self.db.commit()
+
+    def history(self, session_id, limit=50):
+        rows = self.db.execute(
+            "SELECT role, content, created_at FROM messages WHERE session_id = ? "
+            "ORDER BY id DESC LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def search_history(self, query, limit=10):
+        needle = "%{}%".format((query or "").strip().lower())
+        rows = self.db.execute(
+            "SELECT session_id, role, content, created_at FROM messages "
+            "WHERE LOWER(content) LIKE ? ORDER BY id DESC LIMIT ?",
+            (needle, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
