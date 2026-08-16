@@ -72,6 +72,14 @@ class MemoryTest(unittest.TestCase):
         self.assertTrue(self.memory.covers("automotive engineering"))
         self.assertTrue(self.memory.covers("McMaster"))
 
+    def test_covers_catches_a_fuller_restatement_of_a_known_fact(self):
+        # qwen3:14b stored "automotive engineering" via the tool, then the
+        # extractor offered the longer form of the same fact.
+        self.memory.remember("student", "automotive engineering")
+        self.assertTrue(
+            self.memory.covers("second year of automotive engineering at McMaster")
+        )
+
     def test_covers_lets_genuinely_new_facts_through(self):
         self.memory.remember("sister", "Aisha")
         self.assertFalse(self.memory.covers("Mariam"))
@@ -112,6 +120,20 @@ class MemoryTest(unittest.TestCase):
         hits = self.memory.search_history("catia")
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["role"], "user")
+
+    def test_several_connections_can_open_the_same_file(self):
+        # The background extractor opens its own connection, and eventually
+        # the coordinator and its workers will too.
+        others = [Memory(self.path) for _ in range(4)]
+        try:
+            self.memory.remember("sister", "Aisha")
+            for other in others:
+                self.assertEqual(len(other.recall("sister")), 1)
+            others[0].remember("employer", "Junior's")
+            self.assertEqual(len(self.memory.facts()), 2)
+        finally:
+            for other in others:
+                other.close()
 
     def test_facts_survive_a_restart(self):
         self.memory.remember("sister", "Aisha", attrs={"phone": "+14165550142"})

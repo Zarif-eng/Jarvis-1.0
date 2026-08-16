@@ -64,28 +64,34 @@ it answers correctly, both from the injected fact block and through a lookup.
 
 ## Measured
 
-qwen3:8b on a MacBook Pro M3 (16 GB), Ollama, warm model. Replaces the
+Warm model, thinking off, extraction running in the background. Replaces the
 estimates in the design memo.
 
-| | thinking on | thinking off |
+| Turn | M3 MacBook / qwen3:8b | PC (RTX 5060 Ti) / qwen3:14b, over LAN |
 |---|---|---|
-| Answer from stored facts, no tool call | 47.0s | **1.8s** |
-| Turn that writes a fact (two round trips) | 40.0s | 6–10s |
-| Model load, first call | 23.4s | 0.8s |
+| Resolve a stored fact (one tool call) | 6.2s | **2.9–3.1s** |
+| State a fact (one tool call) | 11.7s | **2.6s** |
+| With background extraction running | 12.2s | 3.3s |
 
-Reasoning models think before every reply, including "who is my sister."
-`JARVIS_THINK` is therefore **off by default** — it was costing 25x for no
-gain on assistant-shaped work. With it off, a straight recall lands inside the
-2.35s budget the design targets.
+The PC is faster on the larger model *across the network* than the MacBook is
+locally — the network hop costs far less than the M3's lack of a real GPU.
+Every turn above includes a tool round trip; a reply answered straight from the
+injected fact block with no tool call measured **1.8s** on the 8B.
 
-Automatic extraction roughly doubles turn latency (22.4s → 48.3s measured with
-thinking on), because it is a second model call in the reply path. It is still
-on by default; moving it out of the critical path is an open design question.
+**Reasoning models think before every reply**, including "who is my sister."
+Disabling it cut a recall from 47.0s to 1.8s, so `JARVIS_THINK` is off by
+default. It costs about 25x for no gain on assistant-shaped work.
 
-**Known limitation at 8B.** qwen3:8b confuses perspective — asked "who is my
-sister" it answers "My sister is Aisha." An explicit instruction in the system
-prompt does not reliably fix it. Re-test on the 14B before treating this as
-solved.
+**Automatic extraction is a second model call.** In the reply path it doubled
+turn latency (22.4s → 48.3s); on a worker thread the cost disappears (3.0s vs
+3.3s). One caveat: Ollama serialises requests per model, so a background
+extraction can still make a foreground turn queue behind it. Batching
+extraction instead of running it per-turn would remove that entirely.
+
+**Model size matters for more than speed.** qwen3:8b confuses perspective —
+asked "who is my sister" it answers "*My* sister is Aisha", and an explicit
+system-prompt instruction does not fix it. qwen3:14b gets it right with no
+prompt changes. Treat 8B as a development fallback, not a target.
 
 ## Configuration
 

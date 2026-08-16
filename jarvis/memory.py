@@ -113,9 +113,19 @@ class Memory:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(self.path))
+        # timeout is the busy-wait for ordinary lock contention — several
+        # connections will share this file (background extraction now, the
+        # coordinator and its workers later).
+        self.db = sqlite3.connect(str(self.path), timeout=15)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode = WAL")
+        # WAL is a persistent property of the file, so it only has to be set
+        # once. SQLite refuses to switch journal mode while another connection
+        # holds the database, and no timeout helps — it is a conflict, not
+        # contention. Whoever gets there first sets it; the rest inherit it.
+        try:
+            self.db.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            pass
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
         self.db.commit()
@@ -222,16 +232,23 @@ class Memory:
             return True
 
         for fact in self.facts():
-            haystacks = [_squash(fact.value), _squash(json.dumps(fact.attrs))]
-            for hay in haystacks:
-                if not hay:
-                    continue
-                if needle == hay:
+            known = _squash(fact.value)
+            if known:
+                if needle == known:
                     return True
-                # Substring matching only for values long enough that an
-                # overlap means something — short ones collide by accident.
-                if len(needle) >= 4 and needle in hay:
+                # Containment counts in both directions. An extractor restates
+                # a known fact as a fragment of it ("McMaster") just as often
+                # as it restates it more fully ("second year of automotive
+                # engineering at McMaster") — both are the same fact again.
+                # Length floor because short strings collide by accident.
+                if len(needle) >= 4 and needle in known:
                     return True
+                if len(known) >= 4 and known in needle:
+                    return True
+
+            attrs = _squash(json.dumps(fact.attrs))
+            if attrs and len(needle) >= 4 and needle in attrs:
+                return True
         return False
 
     def forget(self, fact_id):
