@@ -9,31 +9,54 @@ Everything needed to pick this up cold. Written 16 August 2026, end of phase 2.
 
 ### Before touching anything
 
-**Check whether phase 2 is committed.**
+**Phase 2 is committed** as `324bc65` on the branch **`phase-2-voice`**, not on
+`main`. If it has not been merged yet:
 
-    cd "~/jarvis" && git status --short && git log --oneline -3
+    cd "~/jarvis" && git checkout main && git merge phase-2-voice
 
-At the time of writing there were **20 uncommitted files** — the entire voice
-loop, the macOS app, the lookup tools and the memory fixes, none of it in git.
-The last commit was `536dda5`, which predates all of phase 2. If that is still
-the case, **commit before changing a line**, or a mistake in phase 3 has nothing
-to fall back to.
+That fast-forwards; nothing else is on `main`.
+
+    git status --short && git log --oneline -3
+
+**"Aisha" is a test fixture, not a real person.** It appears throughout the
+tests, the docs and the eval as the canonical example, and the user has
+confirmed he has no sister by that name. Do not treat it as a fact about him,
+and do not seed it into the real database at `~/.jarvis/jarvis.db`.
+
+That database was cleared on 17 August: all four facts in it were wrong — an
+inferred fact built from mangled speech, a *world* fact (`prime_minister_canada:
+Mark Carney`) filed as a fact about the user, a captured credential
+(`jarvis_search_key`), and the fictional sister. They are soft-deleted, so
+`select * from facts` still shows them with `active = 0`.
 
 ### Know that it still works before you start
 
 Three checks, in ascending cost. Run them now to establish a baseline, and
 again after anything substantial. If a number moves, you did it.
 
-    # 1. 101 tests, ~2s, no model or microphone needed
+    # 1. 104 tests, ~2s, no model, microphone or voice service needed
     ./.venv/bin/python -m unittest discover -s tests -t .
 
-    # 2. the phase 2 latency gate — needs the PC awake. 4/4, run twice, the
-    #    first run pays cold-start prefill and legitimately fails
+    # 2. latency — needs the PC awake. Run twice: the first run pays
+    #    cold-start prefill and legitimately fails. Pass --gate 6 when the
+    #    voice service is running, --no-voice to measure the brain alone
     ./.venv/bin/python -m jarvis.voice &
     ./.venv/bin/python voice_smoke_test.py
 
     # 3. reasoning quality — 16-17/17, moves by a case between runs
     ./.venv/bin/python eval_intelligence.py
+
+**Check the machine before trusting any latency number.** Two things silently
+corrupted a whole afternoon of measurement:
+
+    sysctl vm.swapusage                       # 14/15 GB used means thrashing
+    /Applications/Tailscale.app/Contents/MacOS/Tailscale status | grep desktop
+
+The Mac has 16 GB and, with a browser open, sits at nearly full swap; under
+that pressure the voice model gets paged to disk and everything measures 3-5x
+slow. And a PC that has gone to sleep reports `offline, last seen Nm ago` —
+turns then fail with `RemoteDisconnected` or a timeout, which looks like a code
+bug and is not. Check both before believing a regression.
 
 **Run the eval after any change to the persona in `agent.py`.** Most of that
 prompt is scar tissue from a specific bug, and the guard tests in
@@ -197,13 +220,24 @@ name and its own transport.
 - **iOS triggers chosen:** "Hey Siri, Jarvis" Shortcut, Action Button, AirPods
   squeeze, and an always-listening foreground app.
 - **Both automatic and explicit** fact capture.
-- **Voice is Apple-native** — `SFSpeechRecognizer` in, `AVSpeechSynthesizer`
-  out, rather than Whisper and Kokoro. Three reasons: it streams partial
-  transcripts *while* the user speaks, so almost nothing is left to transcribe
-  when they stop; it installs nothing (no PyTorch, no model downloads, no
-  brew); and phase 5's native iOS client uses the identical frameworks, so it
-  is not throwaway. The cost is that this half is Apple-only, which is free
-  today — audio never runs on the PC worker or the Pi coordinator.
+- **Output is the butler voice, and it cost the gate.** A Qwen3-TTS clone of
+  Kokoro's `bm_lewis`, 4-bit, run as a service under `tts/`. Synthesis is
+  3.5–3.8s a sentence against Apple's ~0.05s, so the 3s gate was **revised to
+  ~5s deliberately** rather than quietly dropped. Apple's voices were rejected
+  by ear across the whole default tier; Piper (0.25s, genuinely good) was the
+  fast alternative and was turned down for the same reason. Siri's voices are
+  walled off from third-party apps entirely — 181 voices are visible to an app
+  and none of them is Siri.
+- **Synthesis is central, not per-device.** Audio travels in the protocol and
+  the client just plays it, so there is one voice everywhere and a phone never
+  runs a 1.7B model. `JARVIS_TTS_URL` points anywhere, which is what would let
+  synthesis move to the PC's GPU later without touching the clients.
+- **Input is Apple-native** — `SFSpeechRecognizer` rather than Whisper. It
+  streams partial transcripts *while* the user speaks, so almost nothing is
+  left to transcribe when they stop, and phase 5's iOS client uses the same
+  framework. Whisper would only begin once the utterance was over, which is
+  most of the latency budget. Recognition is biased towards known names; see
+  "Hearing names" below.
 - **The brain owns no hardware.** It returns something to say or do; the client
   owns the microphone and speaker. The iOS delegation rule, applied one phase
   early — the Mac app and the iPhone are the same kind of client on the same
@@ -228,7 +262,8 @@ name and its own transport.
 
 ## 4. What is built (phases 1 and 2)
 
-101 tests, all passing, in about 2 seconds. No model or microphone needed —
+104 tests, all passing, in about 2 seconds. No model, microphone or voice
+service needed —
 a scripted provider stands in for the model and the socket is driven directly.
 
 ```
@@ -252,15 +287,23 @@ jarvis/
 │                    MAX_INFERRED_CONFIDENCE = 0.7
 ├── cli.py           REPL + one-shot. /facts /forget /session /help /quit
 ├── voice/           phase 2 — the same brain behind a socket
-│   ├── protocol.py  newline-delimited JSON frames; FILLER lives here
+│   ├── protocol.py  newline-delimited JSON frames; FILLER lives here.
+│   │                speak frames carry base64 WAV so any client can play it
 │   ├── daemon.py    one client at a time; takes an agent *factory*, not an
 │   │                Agent, and builds it on the serving thread
+│   ├── speech.py    asks the voice service; splits replies into sentences so
+│   │                the first is spoken while the rest is still being made
 │   └── __main__.py  python -m jarvis.voice
 └── providers/
     ├── base.py      Provider, Reply, ToolCall, ProviderError
     ├── ollama_provider.py     stdlib HTTP only, zero dependencies
     ├── anthropic_provider.py  the escape hatch — NEVER LIVE-TESTED
     └── scripted.py  deterministic stand-in for tests
+
+tts/                 the butler voice, on its own Python 3.12
+├── service.py       HTTP; model resident and warmed at startup
+├── reference.wav    **this file is the voice** — lose it and it is gone
+└── .venv/           mlx-audio; gitignored, ~394MB
 
 macos/JarvisVoice/   the microphone and the speaker, in Swift
 ├── Sources/
@@ -298,6 +341,7 @@ caller passes nothing and is unaffected.
 | `JARVIS_EXTRACT_IDLE` | `2.0` | Seconds of quiet before a queued extraction runs. `0` disables |
 | `JARVIS_THINK` | `false` | Reasoning mode. ~25x latency cost |
 | `JARVIS_MAX_TOOL_ITERS` | `8` | |
+| `JARVIS_TTS_URL` | `http://127.0.0.1:8770` | The voice service. Empty, or `--no-voice`, and clients synthesise the text |
 | `JARVIS_SEARCH_PROVIDER` | `tavily` | `tavily`, `ollama` or `brave` |
 | `JARVIS_SEARCH_KEY` | *(from `~/.zshenv`)* | Without it `web_search` is withheld. Wikipedia works regardless |
 
@@ -407,10 +451,25 @@ also forbids forcing an unfamiliar name onto the nearest thing that sounds like
 it — look it up, ask which was meant, or say so. It now answers "Could you
 clarify what you meant by Claude Op. 5?" instead of inventing Schoenberg.
 
-### Phase 2 gate — PASSED
+### Phase 2 gate — PASSED at 3s, then deliberately revised to ~5s
 
-End of speech to first audio, under 3 seconds. 4/4 both locally and against the
-PC over Tailscale, warm, extraction on:
+The gate was met: **2005, 2340, 2271 and 2192 ms** end to end, measured with a
+real voice through Apple's synthesiser, against a 3s target.
+
+It was then given up on purpose. The butler voice synthesises at 3.5–3.8s a
+sentence where Apple's costs ~0.05s, and no configuration is both natural and
+fast — so the target moved to ~5s rather than the voice being dropped. Recorded
+here so nobody later reads a passing 5s run as the original claim.
+
+**The butler figure is projected, not measured.** Synthesis alone is solid;
+the end-to-end number was never confirmed, because the PC fell asleep mid-run
+and the Mac was thrashing on swap. **Getting one clean end-to-end run with the
+butler voice is the first small job for whoever picks this up** — start the
+voice service, wake the PC, say four or five things, and read
+`grep "first audio" ~/.jarvis/voice.log`.
+
+The brain-half figures below predate the voice change and are still valid for
+the brain: 4/4 locally and against the PC over Tailscale, warm, extraction on.
 
 | turn | M3 / qwen3:8b | PC / qwen3:14b over Tailscale | |
 |---|---|---|---|
@@ -523,6 +582,8 @@ Each was found by running the thing for real, not by reading the code.
 | 18 | **Wikipedia's answer was being truncated off.** Reference articles open with definition and history and leave "X is the current holder" until the end of the lead, so a character cap removes exactly the sentence a time-sensitive question wanted. At 1,200 chars it explained what the US presidency *is*; at 2,600 it still missed the president by ~300 chars | Cap raised to 4,000, enough for a whole lead (measured: presidency 2,991, Apple 2,787, PM of Canada 1,546), plus a persona line telling it to read to the end because the answer is usually there |
 | 19 | **It asked permission to search instead of searching.** Wikipedia returned a real but unhelpful article — asked who won the last race it got the article on Formula One — and the model replied "would you like me to perform a web search?", turning its own job into a question. On the voice path that wastes an entire turn. A system-prompt rule did not stop it | The instruction now rides in the `look_up` *result*, immediately above where the model is deciding: "If the above does not answer the question, call web_search now. Do not ask the user." Same lesson as bug 16 — put it where the decision is made, not in the preamble |
 | 20 | **It claimed to have performed a device action it has no tool for.** Asked "switch windows to the terminal" — verbatim from the log — it answered "Switching to the terminal." It has no desktop control at all until phase 6. Same disease as bug 16, in a new domain: the memory rule was written narrowly and did not generalise | The rule now covers the world, not just memory: it cannot open or switch applications, send messages, place calls, set timers or play music, and must say so. Now answers "I cannot switch windows or control your computer" |
+| 23 | **A shortened voice reference sounds identical and then breaks.** Trimming the 20s reference cut a first sentence from 3.65s to 1.69s and was indistinguishable on the sentence it was tested with. Across varied phonetic content it fell apart: pitch spread went 4.7Hz → 13.3Hz → 30.4Hz as the reference shrank, and the 10s and 2s references intermittently *ran away*, spending up to **188 seconds** on one sentence | Keep the full 20s reference; it is the only configuration that is reliably the same person. Also `max_tokens` is now capped proportional to text length, because an assistant that can hang for three minutes is broken regardless. The general lesson: one sample is not evidence for a voice — vary the phonetics |
+| 24 | **The machine corrupted the measurements, twice.** An end-to-end run came back at 8.9–13.6s against a projected 4.5s, and the brain alone had apparently regressed 7x. Neither was real: the Mac was at 14/15 GB swap so the voice model was paged to disk, and the PC had fallen asleep mid-run (`offline, last seen 2m ago`), so turns failed with `RemoteDisconnected` | No code change. Check `sysctl vm.swapusage` and `tailscale status` before believing any latency regression — both are in the start-here checklist now |
 | 22 | **The extractor stored things that are not facts about the user** — including a credential. A real database held `jarvis_search_key: tvly-paste-your-key-here` (the placeholder out of a chat message) and `prime_minister_canada: Mark Carney` (a *lookup result*, filed as a fact about the user). Memory is injected into every prompt, so a captured key would have been read out to every subsequent model call, hosted ones included, and stayed invisible until someone read the database by hand | Prompt now says facts about the *person* only, never the world, and never credentials. Because the prompt was already being ignored, `looks_like_a_secret()` also drops them in code — eager by design: a missed fact costs nothing, a captured key does not |
 | 21 | **It gave up on a damaged transcript instead of reading through it.** "has a run opened up the strait of hormones" — really "has Iran opened up the Strait of Hormuz" — got "I do not understand the query" | The persona now states that input comes from speech recognition and is often wrong on names and places, with the real examples, and that guessing sensibly beats refusing. It now recovers both the strait and Iran. Proper nouns it has never seen are still a weakness — see the intelligence section |
 
@@ -593,11 +654,22 @@ Phases from the design memo, with their pass/fail gates:
 | Phase | | Gate | Status |
 |---|---|---|---|
 | 1 | Agent core + memory, text only | "who is my sister" survives a restart | **done** |
-| 2 | Voice loop on one machine | End of speech to first audio, under 3s | **done** (brain half measured; see caveat) |
+| 2 | Voice loop on one machine | End of speech to first audio, under 3s — **revised to ~5s** for the butler voice | **done**; 2.0–2.3s measured on the original target, butler figure still projected |
 | 3 | Pi coordinator, Tailscale, Wake-on-LAN | A request from cellular wakes a sleeping PC and returns an answer | next |
 | 4 | iPhone via Shortcuts | "Jarvis, call my sister" places the call hands-free | |
 | 5 | Native iOS client | Survives an hour backgrounded at acceptable battery cost | |
 | 6 | Mac worker + desktop control | Killing the PC mid-session fails over to the Mac invisibly | |
+
+### Before phase 3: one ten-minute job
+
+**Measure the butler voice end to end.** Start the voice service, confirm the
+PC is awake and the Mac is not thrashing, say four or five things to the app,
+then read the numbers off:
+
+    grep "first audio" ~/.jarvis/voice.log
+
+The ~5s gate is *projected* from a solid synthesis measurement, not observed.
+Replace it with a real figure before anyone builds on it.
 
 ### Phase 3, in the order that de-risks it
 
@@ -657,6 +729,20 @@ the PC always on, or let the Mac be the primary worker when the PC is asleep.
 The Pi runs `jarvis.voice`, owns the memory database, and calls `OLLAMA_HOST`
 on the PC. It never runs inference — a Pi cannot, and it does not need to.
 
+**The voice service does not move with it.** `mlx-audio` is Apple Silicon only,
+so synthesis stays on the Mac while the brain sits on the Pi, and the Pi
+fetches audio over the tailnet via `JARVIS_TTS_URL`. That is a worker, exactly
+like Ollama on the PC — the coordinator routes to both and computes neither.
+Two consequences worth deciding on rather than discovering:
+
+- Audio crosses the network per sentence (a few hundred KB). Fine on a tailnet,
+  and it is why the client needs only one connection.
+- **The Mac must be awake for Jarvis to have its voice.** If that is
+  unacceptable, the answer is to move synthesis to the PC — Qwen3-TTS has
+  PyTorch builds that run on the RTX 5060 Ti, and `JARVIS_TTS_URL` already
+  points anywhere. That is also the better long-term home: a 16 GB Mac holding
+  the voice model alongside a browser was measurably tight.
+
 Two things to get right, both of which are already flagged as open issues:
 
 - **The database moves.** It currently lives at `~/.jarvis/jarvis.db` on the
@@ -693,6 +779,8 @@ was paid for with a real bug — the reasoning is in the code comment beside it.
 
 | Looks wrong | Why it is that way |
 |---|---|
+| The voice reference is a whole 20 seconds | Shorter is much faster and sounds identical on one sentence, then intermittently hangs for three minutes and stops being the same person. Bug 23 |
+| TTS is a separate process with its own venv | `mlx-audio` needs Python 3.12; the brain is written to 3.9 because macOS ships 3.9 and there is no Homebrew. They cannot share an interpreter |
 | `VoiceDaemon` takes an agent *factory*, not an `Agent` | SQLite connections are thread-affine here (`threadsafety == 1`). Passing an Agent works until someone serves from a thread, then fails as a socket timeout rather than an error. Bug 12 |
 | The macOS app must be launched with `open`, never by running the binary | TCC kills it otherwise, and no amount of signing helps. It is also why the brain and client talk over a socket at all. Bug 10, and `macos/README.md` |
 | `Listener` carries a `generation` counter | Cancelling a recognition task delivers its error asynchronously; without the counter, a stale handler restarts the live task and the loop goes permanently deaf after one turn |

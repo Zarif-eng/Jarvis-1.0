@@ -13,7 +13,7 @@ loopback socket, no device control.
 | Phase | | |
 |---|---|---|
 | 1 | Agent core + memory, text only | **done** |
-| 2 | Voice loop on one machine | **done** — gate met, 4/4 turns |
+| 2 | Voice loop on one machine | **done** — 2.0–2.3s measured; gate revised to ~5s for the butler voice |
 | 3 | Pi coordinator, Tailscale, Wake-on-LAN | not started |
 | 4 | iPhone via Shortcuts | not started |
 | 5 | Native iOS client | not started |
@@ -52,11 +52,15 @@ REPL commands: `/facts`, `/forget <id>`, `/session`, `/help`, `/quit`.
 
 ## Talking to it
 
-The brain listens on a socket; a macOS app owns the microphone and the
-speaker. Build the app once, then start the brain and launch the app.
+Three pieces: the voice service synthesises, the brain thinks, the app listens
+and plays. Build the app once, then start the other two.
 
 ```bash
 ./macos/JarvisVoice/build.sh
+```
+
+```bash
+./tts/.venv/bin/python tts/service.py
 ```
 
 ```bash
@@ -66,6 +70,10 @@ speaker. Build the app once, then start the brain and launch the app.
 ```bash
 open -a macos/JarvisVoice/build/JarvisVoice.app
 ```
+
+The voice service is optional — without it the app falls back to Apple's
+synthesiser, and `--no-voice` skips it deliberately. A worse voice is much
+better than a mute assistant.
 
 Say "Jarvis", then your request — or "Jarvis" on its own and it holds the floor
 open for eight seconds. See [macos/README.md](macos/README.md), particularly
@@ -129,10 +137,61 @@ it can have the gaps.
 | extraction on, before the holdback | 3.94s |
 | extraction on, after | **1.18s** |
 
+### The voice
+
+Output is a **butler voice** — a Qwen3-TTS clone of Kokoro's `bm_lewis`, 4-bit,
+run as a service under `tts/`. It sounds like a person rather than a satnav,
+and it costs the original latency target. That trade was made deliberately.
+
+It is synthesised **centrally and sent as audio in the protocol**, so every
+client shares one voice and none of them runs a model. That is what makes the
+same voice available on the iPhone later without the phone doing any work.
+
+Four things were measured on the way, and each one overturned an assumption:
+
+**4-bit is free.** 11.66s → 5.93s on a typical sentence with no audible
+difference from bf16.
+
+**The 0.6B model is not faster** — slightly slower, in fact. The bottleneck was
+never the transformer.
+
+**It was the reference audio**, re-encoded on every call. Trimming the 20s
+reference to 5s cut a first sentence from 3.65s to 1.69s.
+
+**But the reference cannot be trimmed.** Across varied phonetic content, every
+shortened reference became unstable, and two of them intermittently ran away
+and spent *three minutes* on one sentence:
+
+| reference | pitch spread | worst case | runaways |
+|---|---|---|---|
+| 2s | 30.4 Hz | 188s | 3 of 5 |
+| 5s | 28.0 Hz | 8.0s | 0 |
+| 10s | 13.3 Hz | 175s | 1 of 5 |
+| **20s** | **4.7 Hz** | **6.9s** | **0** |
+
+Only the full reference is reliably the same person. A short one sounds
+identical on the sentence you test it with, which is exactly the trap. There is
+also a `max_tokens` ceiling proportional to text length, because an assistant
+that can hang for three minutes is broken regardless of reference length.
+
 ### The phase 2 gate
 
-End of speech to first audio, under 3 seconds. Measured over the socket, warm,
-extraction on — on the MacBook alone, and against the PC's 14B over Tailscale:
+Originally end of speech to first audio under 3 seconds. **Revised to ~5s** when
+the butler voice replaced Apple's synthesiser — stated openly rather than
+quietly dropped. Synthesis is 3.5–3.8s per sentence against Apple's ~0.05s, and
+no configuration is both natural-sounding and fast.
+
+Replies are split into sentences and streamed, so the user hears the first one
+while the rest is still being made.
+
+**Measured with Apple's synthesiser** (a real voice, four turns): 2005, 2340,
+2271 and 2192 ms — comfortably inside the original 3s target.
+
+**With the butler voice: not yet measured end to end.** Synthesis alone is
+solidly 3.5–3.8s warm, which projects to roughly 4.5–5s, but the projection has
+not been confirmed with a real voice. Do not quote it as fact until it has.
+
+The figures below are the brain half only, from before the voice change:
 
 | turn | M3 / qwen3:8b | PC / qwen3:14b over Tailscale | |
 |---|---|---|---|
@@ -184,6 +243,7 @@ All via environment variables.
 | `JARVIS_KEEP_ALIVE` | `30m` | How long a worker holds the model in VRAM. `-1` never unloads; empty leaves Ollama's own 5m default |
 | `JARVIS_SEARCH_PROVIDER` | `tavily` | `tavily`, `ollama` or `brave` |
 | `JARVIS_SEARCH_KEY` | *(unset)* | Without it the `web_search` tool is withheld. Wikipedia works regardless |
+| `JARVIS_TTS_URL` | `http://127.0.0.1:8770` | The voice service. Empty, or `--no-voice`, and clients synthesise the text themselves |
 | `JARVIS_THINK` | `false` | Let a reasoning model think before replying. Costs ~25x latency |
 | `JARVIS_ANTHROPIC_MODEL` | `claude-opus-5` | |
 | `JARVIS_AUTO_EXTRACT` | `true` | Infer facts from conversation, not just explicit ones |
@@ -195,15 +255,26 @@ All via environment variables.
 ```
 cli.py          REPL
 voice/          the same brain behind a socket
-  ├── protocol.py   newline-delimited JSON frames
-  └── daemon.py     one client at a time, speaks filler during tool calls
+  ├── protocol.py   newline-delimited JSON frames; speak frames carry audio
+  ├── daemon.py     one client at a time, speaks filler during tool calls
+  └── speech.py     asks the voice service, splits replies into sentences
   └── agent.py      the loop: prompt → model → tools → repeat
         ├── memory.py    SQLite: facts (injected) + conversation (searched)
         ├── tools.py     remember / recall / list_facts / forget / search_history
+        │                / look_up / web_search
+        ├── web.py       Wikipedia and search backends, stdlib HTTP only
         └── providers/   ollama · anthropic · scripted (tests)
 
 macos/JarvisVoice   the microphone and the speaker, in Swift
+tts/                the butler voice, on its own Python 3.12
 ```
+
+Four processes, and the split is not arbitrary. The **voice service** is
+separate because `mlx-audio` needs Python 3.12 while the brain is written to
+3.9; it is also Apple Silicon only, which is why it can never run on the Pi.
+The **app** is separate because macOS kills any process touching speech
+recognition unless it is a bundled app launched through LaunchServices — and
+that detaches stdio, which is why the two talk over a socket rather than a pipe.
 
 Three design decisions worth knowing before changing anything:
 
