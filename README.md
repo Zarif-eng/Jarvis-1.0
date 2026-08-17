@@ -187,9 +187,15 @@ while the rest is still being made.
 **Measured with Apple's synthesiser** (a real voice, four turns): 2005, 2340,
 2271 and 2192 ms — comfortably inside the original 3s target.
 
-**With the butler voice: not yet measured end to end.** Synthesis alone is
-solidly 3.5–3.8s warm, which projects to roughly 4.5–5s, but the projection has
-not been confirmed with a real voice. Do not quote it as fact until it has.
+**With the butler voice**, measured through the brain and voice service, warm,
+4/4: **3.81, 3.85, 4.58 and 4.62s** to first audio. Taken while the Mac sat at
+14.9/15.4 GB swap, so it is a pessimistic figure rather than a best case.
+
+That covers everything except the microphone. End of speech to first audio adds
+the 0.9s endpointing wait on top, putting the real figure near **4.7–5.5s** —
+which is what the ~5s gate is set against. The last unmeasured piece is a run
+with an actual voice through the app; `grep "first audio" ~/.jarvis/voice.log`
+after saying a few things will confirm it.
 
 The figures below are the brain half only, from before the voice change:
 

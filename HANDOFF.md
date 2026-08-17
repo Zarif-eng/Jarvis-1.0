@@ -461,12 +461,15 @@ sentence where Apple's costs ~0.05s, and no configuration is both natural and
 fast — so the target moved to ~5s rather than the voice being dropped. Recorded
 here so nobody later reads a passing 5s run as the original claim.
 
-**The butler figure is projected, not measured.** Synthesis alone is solid;
-the end-to-end number was never confirmed, because the PC fell asleep mid-run
-and the Mac was thrashing on swap. **Getting one clean end-to-end run with the
-butler voice is the first small job for whoever picks this up** — start the
-voice service, wake the PC, say four or five things, and read
-`grep "first audio" ~/.jarvis/voice.log`.
+**Measured with the butler voice**, warm, 4/4 against the revised target:
+**3.81, 3.85, 4.58 and 4.62s** to first audio, through the brain and the voice
+service. Taken with the Mac at 14.9/15.4 GB swap, so pessimistic rather than
+best case.
+
+That is everything but the microphone. The 0.9s endpointing wait sits on top,
+putting end of speech to first audio near **4.7–5.5s**. The one piece still
+unmeasured is a run with a real voice through the app — say a few things and
+read `grep "first audio" ~/.jarvis/voice.log`.
 
 The brain-half figures below predate the voice change and are still valid for
 the brain: 4/4 locally and against the PC over Tailscale, warm, extraction on.
@@ -660,16 +663,16 @@ Phases from the design memo, with their pass/fail gates:
 | 5 | Native iOS client | Survives an hour backgrounded at acceptable battery cost | |
 | 6 | Mac worker + desktop control | Killing the PC mid-session fails over to the Mac invisibly | |
 
-### Before phase 3: one ten-minute job
+### Before phase 3: one five-minute job
 
-**Measure the butler voice end to end.** Start the voice service, confirm the
-PC is awake and the Mac is not thrashing, say four or five things to the app,
-then read the numbers off:
+The socket half is measured (3.81–4.62s with the butler voice; see the gate
+section). What is left is a run with a **real voice through the microphone**,
+which is the only part that exercises endpointing. Say four or five things to
+the app, then:
 
     grep "first audio" ~/.jarvis/voice.log
 
-The ~5s gate is *projected* from a solid synthesis measurement, not observed.
-Replace it with a real figure before anyone builds on it.
+Expect roughly 4.7–5.5s. If it comes back much worse, check swap first.
 
 ### Phase 3, in the order that de-risks it
 
