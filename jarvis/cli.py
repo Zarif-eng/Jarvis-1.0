@@ -137,7 +137,9 @@ def main(argv=None):
 
     memory = Memory(config.db_path)
     extractor = (
-        BackgroundExtractor(provider, config.db_path) if config.auto_extract else None
+        BackgroundExtractor(provider, config.db_path,
+                            idle_seconds=config.extract_idle_seconds)
+        if config.auto_extract else None
     )
     agent = Agent(memory=memory, provider=provider, config=config, extractor=extractor)
 

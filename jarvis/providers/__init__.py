@@ -14,6 +14,7 @@ def build(config):
             host=config.ollama_host,
             model=config.ollama_model,
             think=getattr(config, "ollama_think", False),
+            keep_alive=getattr(config, "ollama_keep_alive", None),
         )
 
     if kind == "anthropic":

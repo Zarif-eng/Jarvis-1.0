@@ -1,6 +1,77 @@
 # Jarvis — project handoff
 
-Everything needed to pick this up cold. Written 16 August 2026, end of phase 1.
+Everything needed to pick this up cold. Written 16 August 2026, end of phase 2.
+**Next up: phase 3 — Raspberry Pi coordinator and Wake-on-LAN.**
+
+---
+
+## 0. Start here
+
+### Before touching anything
+
+**Check whether phase 2 is committed.**
+
+    cd "~/jarvis" && git status --short && git log --oneline -3
+
+At the time of writing there were **20 uncommitted files** — the entire voice
+loop, the macOS app, the lookup tools and the memory fixes, none of it in git.
+The last commit was `536dda5`, which predates all of phase 2. If that is still
+the case, **commit before changing a line**, or a mistake in phase 3 has nothing
+to fall back to.
+
+### Know that it still works before you start
+
+Three checks, in ascending cost. Run them now to establish a baseline, and
+again after anything substantial. If a number moves, you did it.
+
+    # 1. 101 tests, ~2s, no model or microphone needed
+    ./.venv/bin/python -m unittest discover -s tests -t .
+
+    # 2. the phase 2 latency gate — needs the PC awake. 4/4, run twice, the
+    #    first run pays cold-start prefill and legitimately fails
+    ./.venv/bin/python -m jarvis.voice &
+    ./.venv/bin/python voice_smoke_test.py
+
+    # 3. reasoning quality — 16-17/17, moves by a case between runs
+    ./.venv/bin/python eval_intelligence.py
+
+**Run the eval after any change to the persona in `agent.py`.** Most of that
+prompt is scar tissue from a specific bug, and the guard tests in
+`tests/test_agent.py::PersonaGuardTest` deliberately fail if a rule is deleted.
+That is not the tests being brittle — it is them doing their job. Read the
+docstring before "fixing" one.
+
+### What phase 3 is
+
+| | |
+|---|---|
+| **Gate** | A request from cellular wakes a sleeping PC and returns an answer |
+| **Blocked on** | The Pi. It is not set up at all — no OS, no network, nothing |
+| **Already done** | Tailscale, across Mac, PC and iPhone. That was phase 3 work pulled forward |
+| **Untested** | Wake-on-LAN. The whole away-from-home story rests on it |
+
+### The one architectural thing to get right
+
+**Wake-on-LAN is a layer 2 broadcast and does not cross Tailscale.** A magic
+packet is an Ethernet frame broadcast to the local segment; it is not routable
+and a tailnet will not carry it. This is *why the coordinator has to be a
+physical box on the same LAN as the PC*, and why the Pi cannot be replaced by
+something in the cloud.
+
+The division that falls out of that:
+
+    iPhone ──(Tailscale, from anywhere)──► Pi ──(LAN broadcast)──► wakes PC
+                                            │
+                                            └──(Tailscale)──► PC runs inference
+
+Tailscale gets the *request* to the Pi from anywhere. The LAN gets the *magic
+packet* to the PC. Neither substitutes for the other. Verify Wake-on-LAN early
+— before building any routing logic on the assumption that it works.
+
+The PC's MAC address, recorded while it was reachable, because you cannot ARP a
+sleeping machine:
+
+    aa:bb:cc:dd:ee:ff      (192.168.1.150, workstation)
 
 ---
 
@@ -26,13 +97,63 @@ instrumentation plan. Read it before changing architecture.
 
 | Device | Role | Details |
 |---|---|---|
-| Windows PC | **Primary worker** | RTX 5060 Ti 16 GB VRAM, Ryzen 5 7600X3D, 32 GB DDR5. LAN `192.168.1.144`. Ollama 0.32.13 bound to `0.0.0.0:11434`, firewall open on private networks. `qwen3:14b` pulled. |
-| MacBook Pro M3 | Secondary worker + dev machine | 16 GB unified. LAN `192.168.1.110`. Ollama installed, `qwen3:8b` pulled. |
+| Windows PC | **Primary worker** | RTX 5060 Ti 16 GB VRAM, Ryzen 5 7600X3D, 32 GB DDR5. Ollama 0.32.13, `qwen3:14b` pulled. LAN address moved `.144` → `.150`; use the Tailscale name, never the LAN IP. |
+| MacBook Pro M3 | Secondary worker + dev machine | 16 GB unified. Ollama installed, `qwen3:8b` pulled. |
 | iPhone 17 | Client only | Nothing built yet. |
-| Raspberry Pi | Coordinator (planned) | Not set up. Will own memory + routing + Wake-on-LAN. |
+| Raspberry Pi | Coordinator — **phase 3, not set up** | No OS, no network, not on the tailnet. Will own memory + routing + Wake-on-LAN. Must be on the same LAN as the PC: a magic packet does not cross Tailscale. Model and revision unknown at time of writing — check before assuming 64-bit. |
 
-Both machines are on the same `192.168.1.0/24` network. **There is no Tailscale
-yet** — everything is LAN-only and breaks the moment the user leaves the house.
+**Tailscale is up** across all three devices as of 16 August. Use these names,
+never LAN addresses:
+
+| device | tailnet name | tailnet IP |
+|---|---|---|
+| MacBook Pro | `laptop` | 100.100.100.1 |
+| Windows PC | `workstation` | 100.100.100.2 |
+| iPhone | `phone` | 100.100.100.3 |
+
+    OLLAMA_HOST=http://workstation:11434
+
+The CLI is not on `PATH` — it lives at
+`/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
+
+Connections are direct, not relayed (`tailscale ping` reports
+`via 192.168.1.150:41641`), so there is no DERP latency penalty at home.
+
+**It also solved the firewall problem without touching it.** The PC's Windows
+Firewall had flipped to the Public profile and was filtering everything
+including 11434, but Tailscale traffic arrives on its own interface and
+sidesteps that entirely. Ollama was reachable by tailnet name immediately, with
+no Windows-side change. The LAN path is presumably still blocked and nobody
+needs to care.
+
+### The LAN broke twice in one afternoon, two different ways
+
+Worth reading before trusting any address in this file.
+
+**The PC's DHCP lease moved**, from `.144` to `.150`. Every phase 1
+measurement against the 14B came from the old hardcoded address and stopped
+working with no code change.
+
+**Then the Windows Firewall profile flipped to Public**, which is what a
+Windows box does when the network it is on changes underneath it. The
+firewall rule for Ollama was scoped to Private and quietly stopped applying.
+
+Two diagnostic traps here, both of which cost time:
+
+- **This LAN is a `/22`, not a `/24`.** The netmask is `255.255.252.0`, so it
+  spans `192.168.1.0`–`192.168.1.255`. A sweep of `192.168.1.1-254` covers a
+  quarter of it and proves much less than it appears to.
+- **Ping is not a liveness test for a Windows host.** It blocks ICMP echo by
+  default. Use ARP instead — it answers at layer 2 regardless:
+
+      arp -n 192.168.1.150
+
+  A resolved MAC means the machine is up and on the segment, whatever ping
+  says. All ports filtered *including* 135/139/445 means the firewall profile
+  is Public, not that the host is missing.
+
+This is what the mesh is for. Both failures disappear behind a stable Tailscale
+name and its own transport.
 
 ### Environment gotchas that cost time
 
@@ -44,8 +165,16 @@ yet** — everything is LAN-only and breaks the moment the user leaves the house
   profile, no `ant` OAuth profile. The `anthropic` SDK (0.122.0) *is*
   installed in the venv, but the hosted provider has never made a live call.
 - The venv is at `./.venv` — always invoke as `./.venv/bin/python`.
-- An `ANTHROPIC_API_KEY` exported in the user's interactive terminal is **not**
-  inherited by agent-run shells. It would need to be in `~/.zshrc` for that.
+- A variable exported in the user's interactive terminal is **not** inherited
+  by agent-run shells. It has to be in **`~/.zshenv`** — not `~/.zshrc`, which
+  only interactive shells read, so a value placed there is invisible to
+  scripts, LaunchAgents and agent-run shells. This was got wrong once already.
+- **pip does reach PyPI**, and wheels install fine — `sounddevice` ships a
+  universal2 wheel with PortAudio bundled, so audio capture never needed brew.
+  In the end nothing was pip-installed for phase 2 at all.
+- **`swiftc` and the macOS SDK are present** (Command Line Tools, SDK 27.0),
+  so Swift, AVFoundation and Speech.framework are available with no Xcode.
+- **No `timeout` command** on this Mac — it is GNU coreutils, not BSD.
 
 ---
 
@@ -68,6 +197,17 @@ yet** — everything is LAN-only and breaks the moment the user leaves the house
 - **iOS triggers chosen:** "Hey Siri, Jarvis" Shortcut, Action Button, AirPods
   squeeze, and an always-listening foreground app.
 - **Both automatic and explicit** fact capture.
+- **Voice is Apple-native** — `SFSpeechRecognizer` in, `AVSpeechSynthesizer`
+  out, rather than Whisper and Kokoro. Three reasons: it streams partial
+  transcripts *while* the user speaks, so almost nothing is left to transcribe
+  when they stop; it installs nothing (no PyTorch, no model downloads, no
+  brew); and phase 5's native iOS client uses the identical frameworks, so it
+  is not throwaway. The cost is that this half is Apple-only, which is free
+  today — audio never runs on the PC worker or the Pi coordinator.
+- **The brain owns no hardware.** It returns something to say or do; the client
+  owns the microphone and speaker. The iOS delegation rule, applied one phase
+  early — the Mac app and the iPhone are the same kind of client on the same
+  protocol.
 
 ### Rejected, and why
 
@@ -75,36 +215,74 @@ yet** — everything is LAN-only and breaks the moment the user leaves the house
 - Hosting the brain on the phone — iOS forbids background processes, and a
   ~3B on-device model can't do reliable multi-step tool calling.
 - Same-subnet discovery — fails the moment the user leaves home.
+- Whisper + Kokoro for phase 2 — see above.
+- Porcupine for the wake word. It needs a Picovoice account and an access key,
+  and the recogniser is already running continuously, so matching "jarvis" in
+  the transcript costs nothing extra. Revisit only if false triggers become a
+  problem — a dedicated wake-word engine is much better at rejecting them.
+- Barge-in (interrupting Jarvis mid-sentence). Needs acoustic echo
+  cancellation to do properly; without it he transcribes his own voice. The
+  microphone is simply closed while he speaks.
 
 ---
 
-## 4. What is built (phase 1: agent core + memory, text only)
+## 4. What is built (phases 1 and 2)
 
-47 tests, all passing. Two commits: `ea75e63` (phase 1), `6c4fc52` (fixes).
+101 tests, all passing, in about 2 seconds. No model or microphone needed —
+a scripted provider stands in for the model and the socket is driven directly.
 
 ```
 jarvis/
 ├── config.py        env-var config; see table below
 ├── memory.py        Memory, Fact. SQLite: facts + messages tables.
 │                    covers() guards automatic extraction against duplicates.
-│                    prompt_block() renders facts for the system prompt.
-├── tools.py         remember / recall / list_facts / forget / search_history.
-│                    Neutral schemas; converted per provider.
+│                    prompt_block() renders facts *with ids* — the model cannot
+│                    delete what it cannot name. vocabulary() feeds the
+│                    recogniser, explicit facts only.
+├── tools.py         remember / recall / list_facts / forget / search_history
+│                    / look_up / web_search. Neutral schemas; converted per
+│                    provider. available() withholds web_search without a key.
+├── web.py           Wikipedia (no key) and search backends (tavily / ollama /
+│                    brave), stdlib HTTP only. Fetched text is labelled as
+│                    third-party content, never as instruction.
 ├── agent.py         Agent.turn() — the loop. Facts in the system prompt,
 │                    volatile context (timestamp) in the user turn.
 ├── extraction.py    extract_facts(), SyncExtractor (tests),
 │                    BackgroundExtractor (worker thread, own DB connection).
 │                    MAX_INFERRED_CONFIDENCE = 0.7
 ├── cli.py           REPL + one-shot. /facts /forget /session /help /quit
+├── voice/           phase 2 — the same brain behind a socket
+│   ├── protocol.py  newline-delimited JSON frames; FILLER lives here
+│   ├── daemon.py    one client at a time; takes an agent *factory*, not an
+│   │                Agent, and builds it on the serving thread
+│   └── __main__.py  python -m jarvis.voice
 └── providers/
     ├── base.py      Provider, Reply, ToolCall, ProviderError
     ├── ollama_provider.py     stdlib HTTP only, zero dependencies
     ├── anthropic_provider.py  the escape hatch — NEVER LIVE-TESTED
     └── scripted.py  deterministic stand-in for tests
 
+macos/JarvisVoice/   the microphone and the speaker, in Swift
+├── Sources/
+│   ├── Listener.swift     AVAudioEngine + SFSpeechRecognizer, endpointing
+│   ├── Speaker.swift      AVSpeechSynthesizer; didStart is the gate's clock
+│   ├── BrainClient.swift  NWConnection, reframes the TCP stream on newlines
+│   ├── VoiceLoop.swift    wake word, state machine, turn dispatch
+│   └── main.swift         AppKit status window
+├── Info.plist       the two usage descriptions TCC demands
+└── build.sh         compile, bundle, ad-hoc sign
+
 tests/  test_memory.py  test_agent.py  test_providers.py  test_extraction.py
+        test_voice.py
 smoke_test.py           live end-to-end run against a real model
+voice_smoke_test.py     drives the socket with a real model, reports the gate
+eval_intelligence.py    graded reasoning battery; ASR cases are real transcripts
 ```
+
+The agent loop gained one optional argument: `Agent.turn(text, on_event=None)`.
+It fires `("tools", [names])` before dispatching a tool call, which is how the
+daemon knows to start talking before the turn is finished. Every existing
+caller passes nothing and is unaffected.
 
 ### Configuration
 
@@ -114,10 +292,25 @@ smoke_test.py           live end-to-end run against a real model
 | `JARVIS_PROVIDER` | `ollama` | `ollama` or `anthropic` |
 | `JARVIS_MODEL` | `qwen3:14b` | Ollama model. Use `qwen3:8b` on the Mac |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | |
+| `JARVIS_KEEP_ALIVE` | `30m` | VRAM residency. `-1` never unloads; empty leaves Ollama's 5m default |
 | `JARVIS_ANTHROPIC_MODEL` | `claude-opus-5` | |
 | `JARVIS_AUTO_EXTRACT` | `true` | |
+| `JARVIS_EXTRACT_IDLE` | `2.0` | Seconds of quiet before a queued extraction runs. `0` disables |
 | `JARVIS_THINK` | `false` | Reasoning mode. ~25x latency cost |
 | `JARVIS_MAX_TOOL_ITERS` | `8` | |
+| `JARVIS_SEARCH_PROVIDER` | `tavily` | `tavily`, `ollama` or `brave` |
+| `JARVIS_SEARCH_KEY` | *(from `~/.zshenv`)* | Without it `web_search` is withheld. Wikipedia works regardless |
+
+**`~/.zshenv` holds the live configuration** — the Tavily key, `OLLAMA_HOST`
+pointed at `workstation`, and `JARVIS_MODEL=qwen3:14b`. So
+`./.venv/bin/python -m jarvis.voice` with no environment set does the right
+thing on this Mac.
+
+It is in `.zshenv` and not `.zshrc` deliberately: **`.zshrc` is read only by
+interactive shells**, so a key placed there is invisible to scripts,
+LaunchAgents and agent-run shells. That matters for phase 3, when the brain
+runs as a service. The file is `chmod 600` and contains a real credential —
+never commit it, never echo it into the repo.
 
 ### Commands
 
@@ -128,13 +321,33 @@ Tests (no model needed):
 
 Live smoke test against the PC:
 
-    OLLAMA_HOST=http://192.168.1.144:11434 JARVIS_MODEL=qwen3:14b \
+    OLLAMA_HOST=http://<pc-tailscale-name>:11434 JARVIS_MODEL=qwen3:14b \
       ./.venv/bin/python smoke_test.py ollama
 
 REPL against the PC:
 
-    OLLAMA_HOST=http://192.168.1.144:11434 JARVIS_MODEL=qwen3:14b \
+    OLLAMA_HOST=http://<pc-tailscale-name>:11434 JARVIS_MODEL=qwen3:14b \
       ./.venv/bin/python -m jarvis.cli
+
+Nothing in the code hardcodes an address — `OLLAMA_HOST` and the app's
+`--host` flag are the only two places one appears. Only the docs needed
+changing when `.144` died.
+
+### Voice
+
+Build the app once, then start the brain and launch the app:
+
+    ./macos/JarvisVoice/build.sh
+    ./.venv/bin/python -m jarvis.voice
+    open -a macos/JarvisVoice/build/JarvisVoice.app
+
+**Launch it with `open`, never by running the binary** — the binary is killed
+by TCC. The reason and the full evidence table are in `macos/README.md`; it is
+the single most expensive thing discovered this phase.
+
+Measure the brain half without a microphone:
+
+    ./.venv/bin/python voice_smoke_test.py
 
 ### Phase 1 gate — PASSED
 
@@ -142,6 +355,92 @@ REPL against the PC:
 injected fact block and through a `recall` tool call. Covered by
 `tests/test_agent.py::PhaseOneGateTest` (scripted, deterministic) and verified
 live against qwen3:14b.
+
+### Intelligence — measured, 16–17/17
+
+`eval_intelligence.py` is a graded battery, not a test suite: it runs real
+conversations against a real model and checks replies for what must and must
+not be there. Run it after any prompt change.
+
+    ./.venv/bin/python eval_intelligence.py            # everything
+    ./.venv/bin/python eval_intelligence.py asr        # one category
+    ./.venv/bin/python eval_intelligence.py --verbose  # show every turn
+
+| category | score | what it covers |
+|---|---|---|
+| reference | 3/3 | "my sister", "she", "it" across a topic change |
+| judgement | 3/3 | ambiguity, refusing to invent, declining what it cannot do |
+| tools | 4/4 | looks up when stale, does *not* look up when it knows |
+| intent | 3/3 | implicit requests, corrections, brevity for speech |
+| asr | 3–4/4 | recovering meaning from a damaged transcript |
+
+**The ASR cases are verbatim from the real log**, mangled exactly as the
+recogniser produced them — that is the point. Clean input is not what the model
+gets.
+
+Scores move by a case between identical runs. Treat a single run as noise and a
+category dropping by more than one as a signal.
+
+### Hearing names: contextual biasing
+
+Proper nouns were the weak point — "Fable 5" came back as "table 5", and asked
+about it the model answered confidently about Schoenberg's Op. 23 and the
+periodic table. Fixed at both ends:
+
+**At the source.** `SFSpeechRecognizer` accepts `contextualStrings`, which bias
+recognition towards expected vocabulary. The brain sends them in the `ready`
+frame: `protocol.BASE_VOCABULARY` (the wake word and the terms Jarvis uses to
+talk about itself) plus `Memory.vocabulary()` — every proper noun the user has
+stored. So memory improves hearing, and telling Jarvis about a person makes
+their name easier to catch from the next connection on.
+
+**Explicit facts only, and this matters.** Inferred facts are extracted from
+conversation that came through the same recogniser, so they carry its errors —
+the real database held `Sotera` and `Op.5`, mishearings of Sonnet and Opus 5
+that the extractor wrote down as though they were things. Biasing towards those
+would close a feedback loop: mishear a word, store it, teach the recogniser to
+prefer the mistake, mishear it more confidently. Only what the user deliberately
+stated is allowed to shape hearing.
+
+**Downstream.** Biasing cannot cover every name in the world, so the persona
+also forbids forcing an unfamiliar name onto the nearest thing that sounds like
+it — look it up, ask which was meant, or say so. It now answers "Could you
+clarify what you meant by Claude Op. 5?" instead of inventing Schoenberg.
+
+### Phase 2 gate — PASSED
+
+End of speech to first audio, under 3 seconds. 4/4 both locally and against the
+PC over Tailscale, warm, extraction on:
+
+| turn | M3 / qwen3:8b | PC / qwen3:14b over Tailscale | |
+|---|---|---|---|
+| "my sister is Aisha" | 2.26s | **1.02s** | one tool call |
+| "who is my sister" | 1.18s | **0.40s** | no tool call |
+| "good morning" | 0.83s | **0.62s** | |
+| "what is the capital of France" | 0.66s | **0.38s** | |
+
+The PC on the larger model, across an encrypted overlay, beats the MacBook on
+the smaller one locally by 2–3x. Same conclusion as phase 1, now with the
+network hop being Tailscale rather than a bare LAN.
+
+Reproduce with `voice_smoke_test.py`, which prints PASS/FAIL per turn against
+the 3s target and exits non-zero if any turn misses.
+
+Two caveats, stated plainly:
+
+- These are the **brain only**. Measured end to end with a real voice, the
+  same turns came out at **2005, 2340, 2271 and 2192 ms** — all inside the
+  gate. The app itself costs ~20ms; the rest is the 0.9s endpointing wait plus
+  the model. Logged on every turn in `~/.jarvis/voice.log`.
+- The first turn against a cold model pays the load (~8s on the 8B, ~10s on
+  the 14B) and misses the gate outright. `JARVIS_KEEP_ALIVE` (default 30m)
+  stops the weights unloading between conversations, but **that is not
+  sufficient on its own** — see below.
+- **Warming the weights is not warming the model.** After a `"hi"` warm-up the
+  14B still spent 4.01s on its first tool-calling turn, because that request
+  was the first to prefill the real system prompt and tool schemas; the same
+  turn measured 1.02s on the next run. Any pre-warm has to send a
+  representative request, tools included, or it buys almost nothing.
 
 ---
 
@@ -169,6 +468,33 @@ Findings worth keeping:
   worker thread the cost disappears (3.0s vs 3.3s).
 - **Model size matters beyond speed.** See the perspective bug below.
 
+### Phase 2 additions
+
+**Time to first token is 0.31s** on the 8B, against 1.47–2.00s for a complete
+reply. Streaming the reply into synthesis sentence by sentence is therefore
+worth having, but less than that gap suggests: the persona answers in one or
+two sentences, so the first sentence often *is* the whole reply. Not built —
+the filler solved the case that actually threatened the gate.
+
+**Most turns need no tool call at all.** "Who is my sister" is answered from
+the injected fact block. The phase 1 note that a tool-calling turn costs
+2.6–3.1s is true but describes the exception; it was the basis for believing
+the phase 2 gate was out of reach, and that belief was wrong.
+
+**A worker thread did not make extraction free.** Ollama serialises per model,
+so extraction runs *in front of* the next reply rather than beside it:
+
+| "who is my sister", warm 8B, over the socket | first audio |
+|---|---|
+| extraction off | 1.19s |
+| extraction on, before the fix | 3.94s |
+| extraction on, after the fix | **1.18s** |
+
+The fix is `JARVIS_EXTRACT_IDLE` — hold queued extraction until the
+conversation has been quiet for 2s. Spoken turns arrive in bursts and
+extraction has no deadline, so it takes the gaps. `drain()` and shutdown
+bypass the holdback.
+
 ---
 
 ## 6. Bugs found and fixed
@@ -186,26 +512,77 @@ Each was found by running the thing for real, not by reading the code.
 | 7 | `strftime("%-d")` is not portable to Windows — the primary worker | Build the timestamp field by field |
 | 8 | Shell commands pasted into the REPL were sent to the model as chat | `_looks_like_shell()`; needs a structural signal, not just a command word ("python is a good language" is speech) |
 | 9 | **qwen3:8b confuses perspective** — answers "*My* sister is Aisha". An explicit system-prompt instruction does not fix it | Not fixed in code. qwen3:14b gets it right with no prompt changes. Treat 8B as a dev fallback only |
+| 10 | **A CLI binary touching speech recognition is SIGABRT'd by TCC.** Survives neither an embedded `__TEXT,__info_plist` nor ad-hoc re-signing nor living inside a bundle if the executable is invoked directly. Cause is responsible-process attribution: a shell-launched binary inherits its parent's identity, and the shell has no usage description | Ship a signed `.app` and launch it through LaunchServices (`open -a`). Full evidence table in `macos/README.md`. This also removed stdio as an option and is why the brain and client talk over a socket |
+| 11 | **Background extraction queued in front of the next reply**, not beside it — Ollama serialises per model. A 1.19s recall became 3.94s, missing the phase 2 gate. Was a known open issue deferred as "not worth solving until it bites" | `JARVIS_EXTRACT_IDLE`: hold extraction until the conversation is quiet. Back to 1.18s |
+| 12 | **A daemon serving on a worker thread cannot use a Memory built on another.** `sqlite3.threadsafety` is 1 here (`THREADSAFE=2`), so the connection is thread-affine and it raises rather than working by luck. Surfaced as a socket timeout, not an error | `VoiceDaemon` takes an agent *factory* and calls it on the serving thread, the same rule `BackgroundExtractor` already followed. Passing a built Agent now raises `TypeError` immediately instead of failing later and quietly |
+| 13 | **Stopping the daemon waited on the client to hang up.** Closing the listening socket does not disturb a connection already being served, and that thread is parked in a blocking read — every test paid a 2s join timeout | `close()` also `shutdown()`s the live client socket. Suite went from 14.2s back to 0.1s |
+| 14 | **The app would not connect to the brain until microphone permission was answered.** The connection was inside the authorisation callback, so an unnoticed dialog looked like a broken socket | Connect first, ask for permission separately. Two independent failures now look like two |
+| 15 | **A second client sat silently in the accept queue** until it timed out. One conversation at a time is deliberate, but "busy" and "down" looked identical — the smoke test hung for five minutes because the app was still running | The daemon watches the listening socket alongside the live one, accepts the extra connection and refuses it in words. Framing is now done by hand rather than with `makefile().readline()`, whose private buffer can hold a whole frame that `select()` cannot see |
+| 16 | **Jarvis claimed to delete facts it had not deleted.** Asked "forget what I said" it replied "I have removed the previous information from my records" and called no tool; the fact was still there. Root cause was structural, not the model being sloppy — `forget` took only `fact_id`, and `prompt_block()` never showed ids, so the model could see a fact and had no way to delete it. Rather than calling `list_facts` to find out, it improvised | Ids now appear in the fact block; `forget` also accepts `match` (a description), removing nothing when it is ambiguous or matches nothing; persona forbids claiming an action no tool performed. 0/3 → 3/3 on the exact phrase that failed |
+| 17 | **False claims of currency.** "As of now, the latest iPhone model is the iPhone 15 Pro" — said in August 2026, to a user holding an iPhone 17, immediately after correctly stating the date. The staleness is unavoidable; presenting it as current is not | Persona separates memory (current, reliable) from training data (frozen, uncheckable), and bans "as of now" / "currently" / "the latest" about the outside world. It now declines and points to a live source. Verified not to over-correct: memory, stable facts, arithmetic and domain questions are all still answered |
+| 18 | **Wikipedia's answer was being truncated off.** Reference articles open with definition and history and leave "X is the current holder" until the end of the lead, so a character cap removes exactly the sentence a time-sensitive question wanted. At 1,200 chars it explained what the US presidency *is*; at 2,600 it still missed the president by ~300 chars | Cap raised to 4,000, enough for a whole lead (measured: presidency 2,991, Apple 2,787, PM of Canada 1,546), plus a persona line telling it to read to the end because the answer is usually there |
+| 19 | **It asked permission to search instead of searching.** Wikipedia returned a real but unhelpful article — asked who won the last race it got the article on Formula One — and the model replied "would you like me to perform a web search?", turning its own job into a question. On the voice path that wastes an entire turn. A system-prompt rule did not stop it | The instruction now rides in the `look_up` *result*, immediately above where the model is deciding: "If the above does not answer the question, call web_search now. Do not ask the user." Same lesson as bug 16 — put it where the decision is made, not in the preamble |
+| 20 | **It claimed to have performed a device action it has no tool for.** Asked "switch windows to the terminal" — verbatim from the log — it answered "Switching to the terminal." It has no desktop control at all until phase 6. Same disease as bug 16, in a new domain: the memory rule was written narrowly and did not generalise | The rule now covers the world, not just memory: it cannot open or switch applications, send messages, place calls, set timers or play music, and must say so. Now answers "I cannot switch windows or control your computer" |
+| 22 | **The extractor stored things that are not facts about the user** — including a credential. A real database held `jarvis_search_key: tvly-paste-your-key-here` (the placeholder out of a chat message) and `prime_minister_canada: Mark Carney` (a *lookup result*, filed as a fact about the user). Memory is injected into every prompt, so a captured key would have been read out to every subsequent model call, hosted ones included, and stayed invisible until someone read the database by hand | Prompt now says facts about the *person* only, never the world, and never credentials. Because the prompt was already being ignored, `looks_like_a_secret()` also drops them in code — eager by design: a missed fact costs nothing, a captured key does not |
+| 21 | **It gave up on a damaged transcript instead of reading through it.** "has a run opened up the strait of hormones" — really "has Iran opened up the Strait of Hormuz" — got "I do not understand the query" | The persona now states that input comes from speech recognition and is often wrong on names and places, with the real examples, and that guessing sensibly beats refusing. It now recovers both the strait and Iran. Proper nouns it has never seen are still a weakness — see the intelligence section |
 
 ---
 
 ## 7. Open issues
 
-- **Ollama serialises requests per model.** Background extraction no longer
-  blocks the reply, but it still competes for the one model instance, so a
-  foreground turn can queue behind it (a 1.8s recall became 6.2s). Batching
-  extraction nightly, or running it on a smaller second model, would remove
-  this. Not worth solving until it actually bites.
+- **The Tavily key lives only in the environment.** It is not in the repo and
+  must not be — `JARVIS_SEARCH_KEY`, set in the shell that starts the brain.
+  Free tier, 1,000 credits/month, no card attached, so the worst case if it
+  leaks is quota abuse rather than a bill. Providers implemented: `tavily`,
+  `ollama`, `brave`. **Brave's card-free tier was withdrawn** and now requires
+  a card with no spending cap — checked August 2026, do not reach for it from
+  memory.
+- **The voice protocol has no authentication.** Bound to loopback that is
+  fine — reaching it already means having the machine. It becomes a real
+  problem in phase 4, when the iPhone needs to reach the brain across the
+  tailnet: anything that can open the socket can read every fact Jarvis holds
+  and write new ones it will treat as true, including a compromised device on
+  the tailnet. The daemon now prints a warning when bound anywhere other than
+  loopback, which is a signpost and not a control. **Tailscale ACLs are the
+  control, and they are cheapest to set up now, while the tailnet is being
+  built.** A shared secret in the `hello` frame would be the in-protocol
+  version if ACLs ever prove not to be enough.
+- ~~The end-to-end voice latency has never been measured~~ — **measured**, with
+  a real voice: 2005, 2340, 2271, 2192 ms end of speech to first audio, all
+  inside the 3s gate. The app adds only ~20ms over the brain's own figure, and
+  the 0.9s endpointing wait is already inside those numbers. Read them out of
+  `~/.jarvis/voice.log` (`grep "first audio"`).
 - **The Anthropic provider has never made a live call.** Its wire-format
   conversion is unit-tested (`tests/test_providers.py`) but unproven end to
   end. Needs an API key.
-- **No Tailscale.** Everything is LAN-only. The PC address `192.168.1.144` is
-  hardcoded into every command above and will have to be replaced.
-- **Phase 2's gate is at risk.** It calls for end-of-speech to first-audio
-  under 3s, but the model alone is 2.6–3.1s on a tool-calling turn. Add
-  endpointing, speech-to-text, and synthesis and it lands around 4–5s. Either
-  add a fast path for simple turns, or revise the gate. Decide before building,
-  not after.
+- **Cold-start still misses the gate**, even with `JARVIS_KEEP_ALIVE` (which
+  *is* built, default 30m). Keep-alive stops the weights unloading; it does not
+  pre-fill the system prompt and tool schemas, and the first tool-calling turn
+  after a restart measured 4.01–4.25s against a 3s target. A warm-up that sends
+  a *representative* request — tools attached, real system prompt — is the
+  missing piece and is not built.
+- **The microphone transcribes the entire room, continuously.** The real log is
+  mostly background video and other people's conversation — hundreds of lines
+  of Brawl Stars commentary, a Michael Jackson documentary, adverts. None of it
+  reached the model, because the wake word filtered it, but that means **the
+  wake word is the only thing standing between ambient audio and the agent**,
+  and it is a substring match with no rejection model. "Don't Jarvis" triggered
+  a turn. Three consequences, all real:
+  - **Privacy.** Everything said near the Mac is being transcribed. On device,
+    never sent anywhere, and never stored — but it is happening, and it should
+    be a deliberate choice rather than a surprise.
+  - **Battery and CPU**, which is the phase 5 concern on a phone.
+  - **False triggers**, which stop being cosmetic in phase 4 when the agent can
+    place calls. Any outbound or destructive action needs confirmation.
+
+  Worth considering: gate listening to a keypress or the Action Button rather
+  than running the recogniser continuously, and only fall back to always-on
+  when charging.
+- **No barge-in.** The microphone is shut while Jarvis speaks, so a long reply
+  cannot be interrupted. Proper echo cancellation is the real fix.
+- **Reply streaming is not built.** Time to first token is 0.31s against
+  1.5–2.0s for a whole reply, so streaming into synthesis would help on longer
+  answers. The protocol already carries `final` on `speak` frames for it.
 
 ---
 
@@ -216,17 +593,114 @@ Phases from the design memo, with their pass/fail gates:
 | Phase | | Gate | Status |
 |---|---|---|---|
 | 1 | Agent core + memory, text only | "who is my sister" survives a restart | **done** |
-| 2 | Voice loop on one machine | End of speech to first audio, under 3s | next |
-| 3 | Pi coordinator, Tailscale, Wake-on-LAN | A request from cellular wakes a sleeping PC and returns an answer | |
+| 2 | Voice loop on one machine | End of speech to first audio, under 3s | **done** (brain half measured; see caveat) |
+| 3 | Pi coordinator, Tailscale, Wake-on-LAN | A request from cellular wakes a sleeping PC and returns an answer | next |
 | 4 | iPhone via Shortcuts | "Jarvis, call my sister" places the call hands-free | |
 | 5 | Native iOS client | Survives an hour backgrounded at acceptable battery cost | |
 | 6 | Mac worker + desktop control | Killing the PC mid-session fails over to the Mac invisibly | |
 
-**Immediate decision pending:** start phase 2 (Porcupine wake word → Whisper →
-agent → Kokoro), or stand up Tailscale first. Tailscale is ~20 minutes and
-means the voice work is tested against the addressing that ships, instead of a
-LAN IP that gets ripped out later. It is phase 3 work pulled forward, and it is
-load-bearing.
+### Phase 3, in the order that de-risks it
+
+Everything before step 4 is hardware and networking with no code. Resist
+writing the coordinator until Wake-on-LAN is proven, because if it does not
+work the design changes.
+
+**1. Flash and network the Pi.**
+Raspberry Pi OS Lite 64-bit, headless. In Raspberry Pi Imager's settings, set
+the hostname, enable SSH, and give it the wifi credentials *before* writing the
+card — otherwise it needs a monitor and keyboard. Prefer **Ethernet** if the Pi
+can reach the router by cable: the coordinator is the always-on component, and
+Wake-on-LAN depends on it sharing a broadcast domain with the PC.
+
+Confirm before continuing: `ssh <user>@<pi-hostname>.local` works, and
+`python3 --version` is 3.9 or newer. Pi OS Bookworm ships 3.11, which is fine —
+the code is written to 3.9 syntax and runs on anything newer.
+
+**2. Put the Pi on the tailnet.**
+
+    curl -fsSL https://tailscale.com/install.sh | sh
+    sudo tailscale up
+
+That prints a login URL for the user to approve — an account action, not one to
+automate. Then confirm from the Mac that the name resolves, and **add the Pi to
+the tailnet table in section 2**.
+
+Consider `sudo tailscale up --ssh` so the Pi is reachable from anywhere, and
+enable key expiry exemption for it — a coordinator whose key expires while the
+user is away is a coordinator that is down.
+
+**3. Prove Wake-on-LAN, before writing anything.**
+
+This is the step that can kill the design, so do it first and do it honestly.
+
+On the PC: enable Wake-on-LAN in the BIOS/UEFI, then in Windows under Device
+Manager ▸ the network adapter ▸ Power Management, allow the device to wake the
+computer and permit only a magic packet. Windows **Fast Startup** must be off —
+it hibernates rather than sleeps, and a hibernated NIC does not listen.
+
+From the Pi, on the same LAN:
+
+    sudo apt install wakeonlan
+    wakeonlan aa:bb:cc:dd:ee:ff
+
+Then sleep the PC and try it for real. Verify the wake survives: (a) a short
+sleep, (b) an overnight sleep — some NICs drop power after a while, which is
+the failure that only shows up in real use, and (c) a full power cycle of the
+PC, since some BIOS settings do not persist.
+
+If Wake-on-LAN cannot be made to work, say so and stop rather than building
+around it. The fallbacks are worse and should be a deliberate decision: leave
+the PC always on, or let the Mac be the primary worker when the PC is asleep.
+
+**4. Move the brain to the Pi.**
+
+The Pi runs `jarvis.voice`, owns the memory database, and calls `OLLAMA_HOST`
+on the PC. It never runs inference — a Pi cannot, and it does not need to.
+
+Two things to get right, both of which are already flagged as open issues:
+
+- **The database moves.** It currently lives at `~/.jarvis/jarvis.db` on the
+  Mac and holds real facts. Copy it, do not recreate it. Take a backup first
+  — and note the memory currently contains inferred facts derived from
+  mangled speech (`Sotera`, `Op.5`), which are worth deleting on the way.
+- **The socket gets authentication, or Tailscale ACLs do.** The daemon has
+  none. On loopback that was fine. Bound to the tailnet so the phone can reach
+  it, anything on the tailnet can read every fact and write new ones. The
+  daemon prints a warning when bound off-loopback; that is a signpost, not a
+  control. **Do the ACLs.**
+
+**5. Route.**
+The coordinator picks a worker: PC if awake, wake it if asleep, Mac as fallback.
+The provider interface already makes this a construction choice rather than a
+change to the loop — `providers/__init__.py::build()` is where it goes.
+
+**6. The gate.** A request from cellular — wifi off on the iPhone — wakes a
+sleeping PC and returns an answer.
+
+Also worth doing, none of them blocking:
+
+- **Test from cellular** even before the Pi. The tailnet has only ever been
+  used with every device on the same wifi; turn wifi off on the iPhone and
+  confirm it still reaches `workstation`. That is the claim Tailscale is
+  here to make and it is unverified.
+- **A representative warm-up request**, which is the remaining cold-start gap.
+- **Tailscale ACLs**, cheapest now while the tailnet is small.
+
+### Do not undo these without reading why
+
+Each of these looks like something worth tidying up. Each is load-bearing and
+was paid for with a real bug — the reasoning is in the code comment beside it.
+
+| Looks wrong | Why it is that way |
+|---|---|
+| `VoiceDaemon` takes an agent *factory*, not an `Agent` | SQLite connections are thread-affine here (`threadsafety == 1`). Passing an Agent works until someone serves from a thread, then fails as a socket timeout rather than an error. Bug 12 |
+| The macOS app must be launched with `open`, never by running the binary | TCC kills it otherwise, and no amount of signing helps. It is also why the brain and client talk over a socket at all. Bug 10, and `macos/README.md` |
+| `Listener` carries a `generation` counter | Cancelling a recognition task delivers its error asynchronously; without the counter, a stale handler restarts the live task and the loop goes permanently deaf after one turn |
+| The persona is long and repetitive | Almost every paragraph is a fixed bug — claimed deletions, false currency, claimed device actions, ASR recovery, proper nouns. `PersonaGuardTest` fails on purpose if one is removed |
+| `Memory.vocabulary()` uses explicit facts only | Inferred facts came through the same recogniser and carry its errors. Biasing recognition towards them closes a feedback loop that entrenches mishearings |
+| Extraction waits for a quiet conversation | Ollama serialises per model, so extraction runs *in front of* the next reply. Removing the holdback triples worst-case latency. Bug 11 |
+| Wikipedia extracts are capped at 4,000 chars, not less | The answer to "who currently holds this" sits at the *end* of a lead. Smaller caps cut it off and produce a confident answer about the wrong thing. Bug 18 |
+| `look_up` results end with "call web_search now" | A system-prompt rule did not stop the model asking permission to search. The instruction has to sit where the decision is made. Bug 19 |
 
 ### Known traps waiting in later phases
 

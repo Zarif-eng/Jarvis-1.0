@@ -13,3 +13,9 @@ __pycache__/
 
 # smoke test output
 smoke_result.txt
+
+# TTS runs on its own Python 3.12 (mlx-audio); the brain is 3.9
+tts/.venv/
+
+# Compiled app bundle — rebuild with macos/JarvisVoice/build.sh
+macos/JarvisVoice/build/

@@ -23,6 +23,19 @@ class Config:
     ollama_host: str = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
     ollama_model: str = os.environ.get("JARVIS_MODEL", "qwen3:14b")
 
+    # How long a worker holds the model in VRAM after a request. Ollama's own
+    # default is 5m, which a conversation with gaps in it will fall through —
+    # and reloading the 14B costs ~10s, well outside the voice latency gate.
+    #
+    # Set per request rather than on the server, so it travels with the code
+    # and applies to every worker without Windows-side configuration.
+    #
+    # "-1" never unloads, which is what an always-available assistant wants,
+    # but it parks ~9.6GB on the PC's 16GB card indefinitely — inconvenient on
+    # a machine that also plays games. 30m keeps a conversation warm and gives
+    # the GPU back afterwards.
+    ollama_keep_alive: str = os.environ.get("JARVIS_KEEP_ALIVE", "30m")
+
     # Reasoning models (qwen3, deepseek-r1) think before every reply. Measured
     # at roughly 2x turn latency on qwen3:8b for no gain on assistant-shaped
     # work, so it is off by default.
@@ -34,6 +47,23 @@ class Config:
     # "Jarvis, remember..." commands. Inferred facts are tagged so a bad
     # inference can be found and deleted rather than silently persisting.
     auto_extract: bool = _env_bool("JARVIS_AUTO_EXTRACT", True)
+
+    # How long the conversation must be quiet before a queued extraction is
+    # allowed to run. Ollama serialises per model, so extraction competes with
+    # the next reply rather than overlapping it; waiting for a gap keeps that
+    # cost off turns the user is waiting on. 0 disables the holdback.
+    extract_idle_seconds: float = float(os.environ.get("JARVIS_EXTRACT_IDLE", "2.0"))
+
+    # Wikipedia needs no key and is always available. Web search is the
+    # fallback for what Wikipedia does not cover; without a key the tool is
+    # withheld rather than offered and left to fail.
+    search_provider: str = os.environ.get("JARVIS_SEARCH_PROVIDER", "tavily")
+    search_key: str = os.environ.get("JARVIS_SEARCH_KEY", "")
+
+    # The butler voice, synthesised centrally and sent to whichever client is
+    # listening — see tts/service.py. Empty disables it and each client uses
+    # its own synthesiser instead, which is what happened before this existed.
+    tts_url: str = os.environ.get("JARVIS_TTS_URL", "http://127.0.0.1:8770")
 
     # Ceiling on tool round-trips in a single turn, so a confused model
     # can't loop forever.

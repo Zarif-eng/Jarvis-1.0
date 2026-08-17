@@ -13,6 +13,19 @@ from typing import Any, Dict, List
 from .base import Provider, ProviderError, Reply, ToolCall
 
 
+def _parse_keep_alive(value):
+    """Ollama takes either a duration string ("30m") or a number of seconds,
+    where -1 means never unload. It rejects "-1" as a string, so anything
+    numeric is sent as a number and everything else is passed through."""
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return value  # a duration string like "30m" or "24h"
+    return int(number) if number == int(number) else number
+
+
 def _to_ollama(messages):
     out = []
     for m in messages:
@@ -40,7 +53,7 @@ def _to_ollama(messages):
 class OllamaProvider(Provider):
     name = "ollama"
 
-    def __init__(self, host, model, timeout=180, think=False):
+    def __init__(self, host, model, timeout=180, think=False, keep_alive=None):
         self.host = host.rstrip("/")
         self.model = model
         self.timeout = timeout
@@ -48,6 +61,9 @@ class OllamaProvider(Provider):
         # For an assistant whose answers get spoken, that latency is the whole
         # experience, so it is off unless deliberately switched on.
         self.think = think
+        # How long the worker keeps the model in VRAM. None leaves Ollama's own
+        # default (5m) alone.
+        self.keep_alive = _parse_keep_alive(keep_alive)
 
     def chat(self, system, messages, tools):
         payload = {
@@ -58,6 +74,8 @@ class OllamaProvider(Provider):
         }
         if tools:
             payload["tools"] = tools
+        if self.keep_alive is not None:
+            payload["keep_alive"] = self.keep_alive
 
         request = urllib.request.Request(
             self.host + "/api/chat",

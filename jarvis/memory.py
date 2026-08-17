@@ -205,6 +205,71 @@ class Memory:
         sql += " ORDER BY key, value"
         return [_row_to_fact(r) for r in self.db.execute(sql, params)]
 
+    def vocabulary(self, limit=90):
+        """Names worth telling the speech recogniser to expect.
+
+        A recogniser mishears what it has never heard of: "Fable 5" came back
+        as "table 5" and "Aisha" is one bad frame away from "Isha". Feeding
+        these back as contextual strings fixes the problem where it starts,
+        instead of asking the model downstream to guess what was really said.
+
+        So memory improves hearing: every person or place the user mentions
+        makes the next mention of it easier to catch.
+
+        Apple weights a short list far more effectively than a long one, hence
+        the cap — and proper nouns only, since biasing towards ordinary words
+        would distort everything else.
+
+        **Explicit facts only.** Inferred facts are extracted from the
+        conversation, and the conversation came through the same recogniser, so
+        they contain its mistakes: a real database here held "Sotera" and
+        "Op.5", which are mishearings of Sonnet and Opus 5 that the extractor
+        wrote down as though they were things. Biasing recognition towards them
+        would close a loop — mishear a word, store it, teach the recogniser to
+        prefer the mistake, mishear it more confidently next time. Only what
+        the user deliberately stated is trusted to shape hearing.
+        """
+        seen = []
+
+        def add(phrase):
+            phrase = (phrase or "").strip(" .,:;!?'\"")
+            if not phrase or len(phrase) < 2:
+                return
+            if phrase.lower() not in {s.lower() for s in seen}:
+                seen.append(phrase)
+
+        def looks_like_a_name(word):
+            cleaned = word.strip(" .,:;!?'\"()")
+            # Capitalised, but not an acronym and not a number: "McMaster" and
+            # "Aisha" yes, "2012" and "USA" no.
+            return (len(cleaned) > 2 and cleaned[0].isupper()
+                    and not cleaned.isupper() and not cleaned[0].isdigit())
+
+        for fact in self.facts():
+            if fact.source != "explicit":
+                continue
+            value = fact.value.strip()
+            if not value:
+                continue
+            words = value.split()
+
+            if len(words) <= 4:
+                # Short enough to bias towards whole — "Junior's Sports Bar" is
+                # one phrase, not three words. Only if it actually contains a
+                # name, though: biasing towards "green" helps nothing and
+                # crowds out the entries that would.
+                if any(looks_like_a_name(w) for w in words):
+                    add(value)
+            else:
+                # Too long to be a useful phrase, so pull the names out of it.
+                # "second year of automotive engineering at McMaster" is worth
+                # exactly one entry: McMaster.
+                for word in words:
+                    if looks_like_a_name(word):
+                        add(word.strip(" .,:;!?'\"()"))
+
+        return seen[:limit]
+
     def recall(self, query, limit=20):
         """Substring search across key, value, and attrs."""
         needle = "%{}%".format((query or "").strip().lower())
@@ -261,11 +326,17 @@ class Memory:
         return cur.rowcount > 0
 
     def prompt_block(self, subject=None):
-        """The facts, rendered for injection into the system prompt."""
+        """The facts, rendered for injection into the system prompt.
+
+        Each line carries its id. `forget` takes an id, so without them the
+        model can see a fact but has no way to delete it — and rather than
+        calling list_facts to find out, it would claim to have deleted it and
+        move on. Four characters per line buys a correct refusal.
+        """
         rows = self.facts(subject=subject)
         if not rows:
             return "(nothing recorded yet)"
-        return "\n".join("- " + f.render() for f in rows)
+        return "\n".join("- [{}] {}".format(f.id, f.render()) for f in rows)
 
     # ---- conversation log --------------------------------------------
 

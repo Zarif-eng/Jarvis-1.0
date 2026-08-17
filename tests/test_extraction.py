@@ -1,10 +1,12 @@
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
 from jarvis.extraction import (
     MAX_INFERRED_CONFIDENCE,
+    looks_like_a_secret,
     BackgroundExtractor,
     SyncExtractor,
     extract_facts,
@@ -142,6 +144,131 @@ class BackgroundExtractorTest(unittest.TestCase):
                 reopened.close()
         finally:
             extractor.close()
+
+
+class ExtractionHoldbackTest(unittest.TestCase):
+    """Extraction waits for a gap in the conversation.
+
+    A worker thread stops extraction blocking the reply it follows. It does not
+    stop extraction blocking the *next* reply, because Ollama serialises
+    requests per model — the turn queues behind the extraction instead of
+    running beside it. Measured over the voice socket, that turned a 1.19s
+    recall into 3.94s and put the phase 2 gate out of reach.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "jarvis.db"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def extractor_that_signals(self, started, idle_seconds):
+        def provider_fn(system, messages, tools):
+            started.set()
+            return Reply(text='[{"key": "city", "value": "Hamilton"}]')
+
+        return BackgroundExtractor(
+            ScriptedProvider(provider_fn), self.path, idle_seconds=idle_seconds
+        )
+
+    def test_holds_until_the_conversation_goes_quiet(self):
+        started = threading.Event()
+        extractor = self.extractor_that_signals(started, idle_seconds=0.5)
+        try:
+            extractor.submit("u", "a")
+            # The gap has not elapsed, so the model must not have been touched.
+            self.assertFalse(started.wait(timeout=0.2))
+            # And then it runs on its own, with no prompting.
+            self.assertTrue(started.wait(timeout=5))
+        finally:
+            extractor.close()
+
+    def test_each_new_turn_pushes_it_back(self):
+        """Otherwise a steady conversation would still get an extraction
+        landing in the middle of it."""
+        started = threading.Event()
+        extractor = self.extractor_that_signals(started, idle_seconds=0.6)
+        try:
+            extractor.submit("u", "a")
+            for _ in range(3):
+                time.sleep(0.25)
+                extractor.submit("another turn", "another reply")
+                self.assertFalse(started.is_set())
+            self.assertTrue(started.wait(timeout=5))
+        finally:
+            extractor.close()
+
+    def test_drain_does_not_wait_for_quiet(self):
+        """Shutdown must not be held hostage by the holdback."""
+        started = threading.Event()
+        extractor = self.extractor_that_signals(started, idle_seconds=30)
+        try:
+            extractor.submit("u", "a")
+            began = time.monotonic()
+            extractor.drain()
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertTrue(started.is_set())
+
+            reopened = Memory(self.path)
+            try:
+                self.assertEqual([f.value for f in reopened.facts()], ["Hamilton"])
+            finally:
+                reopened.close()
+        finally:
+            extractor.close()
+
+    def test_holdback_can_be_switched_off(self):
+        started = threading.Event()
+        extractor = self.extractor_that_signals(started, idle_seconds=0)
+        try:
+            extractor.submit("u", "a")
+            self.assertTrue(started.wait(timeout=5))
+        finally:
+            extractor.close()
+
+
+class SecretFilterTest(unittest.TestCase):
+    """Memory is injected into every prompt, so a captured credential would be
+    read out to every model call thereafter — including a hosted one — and stay
+    invisible until someone read the database by hand. A real database ended up
+    holding a fact called `jarvis_search_key`; the prompt already forbade it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "jarvis.db"
+        self.memory = Memory(self.path)
+
+    def tearDown(self):
+        self.memory.close()
+        self.tmp.cleanup()
+
+    def test_catches_credentials(self):
+        for key, value in [
+            ("jarvis_search_key", "tvly-paste-your-key-here"),
+            ("api_key", "anything at all"),
+            ("password", "hunter2"),
+            ("note", "my token is ghp_abcdefghijklmnop"),
+            ("thing", "sk-abcdefghijklmnopqrstuvwxyz012345"),
+        ]:
+            self.assertTrue(looks_like_a_secret(key, value), (key, value))
+
+    def test_leaves_ordinary_facts_alone(self):
+        for key, value in [
+            ("sister", "Aisha"),
+            ("employer", "Junior's Sports Bar"),
+            ("car", "2012 Honda Civic"),
+            ("education", "second year automotive engineering at McMaster"),
+        ]:
+            self.assertFalse(looks_like_a_secret(key, value), (key, value))
+
+    def test_a_secret_is_never_written(self):
+        provider = returning(
+            '[{"key": "api_key", "value": "tvly-dev-abcdef123456", "confidence": 0.9}]'
+        )
+        written = extract_facts(provider, self.memory, "my key is x", "noted")
+        self.assertEqual(written, [])
+        self.assertEqual(self.memory.facts(), [])
 
 
 if __name__ == "__main__":

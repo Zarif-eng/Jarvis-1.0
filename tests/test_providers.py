@@ -5,11 +5,15 @@ each backend, which is where a silent protocol bug would otherwise sit until
 the first live call.
 """
 
+import json
 import unittest
+import urllib.error
+from unittest import mock
 
 from jarvis.cli import _looks_like_shell
 from jarvis.providers.anthropic_provider import _to_anthropic
-from jarvis.providers.base import ToolCall
+from jarvis.providers.base import ProviderError, ToolCall
+from jarvis.providers.ollama_provider import OllamaProvider
 from jarvis.providers.ollama_provider import _to_ollama
 
 
@@ -156,3 +160,36 @@ class ShellDetectionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OllamaKeepAliveTest(unittest.TestCase):
+    """Reloading the 14B costs ~10s, well outside the voice gate, and Ollama's
+    own default unloads after 5m — which a conversation with gaps falls
+    through. Sent per request so it needs no server-side configuration."""
+
+    def payload_for(self, **kwargs):
+        captured = {}
+
+        def fake_urlopen(request, timeout=None):
+            captured["payload"] = json.loads(request.data.decode("utf-8"))
+            raise urllib.error.URLError("stop here — the payload is what matters")
+
+        provider = OllamaProvider(host="http://x", model="m", **kwargs)
+        with mock.patch("urllib.request.urlopen", fake_urlopen):
+            with self.assertRaises(ProviderError):
+                provider.chat(system="s", messages=[{"role": "user", "content": "hi"}],
+                              tools=[])
+        return captured["payload"]
+
+    def test_duration_strings_pass_through(self):
+        self.assertEqual(self.payload_for(keep_alive="30m")["keep_alive"], "30m")
+
+    def test_minus_one_is_sent_as_a_number(self):
+        # Ollama rejects the string "-1"; only the number means "never unload".
+        payload = self.payload_for(keep_alive="-1")
+        self.assertEqual(payload["keep_alive"], -1)
+        self.assertIsInstance(payload["keep_alive"], int)
+
+    def test_absent_by_default_so_ollama_keeps_its_own(self):
+        self.assertNotIn("keep_alive", self.payload_for())
+        self.assertNotIn("keep_alive", self.payload_for(keep_alive=""))
