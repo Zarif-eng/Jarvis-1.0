@@ -123,7 +123,7 @@ instrumentation plan. Read it before changing architecture.
 | Windows PC | **Primary worker** | RTX 5060 Ti 16 GB VRAM, Ryzen 5 7600X3D, 32 GB DDR5. Ollama 0.32.13, `qwen3:14b` pulled. LAN address moved `.144` → `.150`; use the Tailscale name, never the LAN IP. |
 | MacBook Pro M3 | Secondary worker + dev machine | 16 GB unified. Ollama installed, `qwen3:8b` pulled. |
 | iPhone 17 | Client only | Nothing built yet. |
-| Raspberry Pi | Coordinator — **phase 3, not set up** | No OS, no network, not on the tailnet. Will own memory + routing + Wake-on-LAN. Must be on the same LAN as the PC: a magic packet does not cross Tailscale. Model and revision unknown at time of writing — check before assuming 64-bit. |
+| Raspberry Pi | Coordinator — **phase 3, not set up** | **Pi 3 Model B+**: 1.4GHz Cortex-A53 (64-bit capable), 1 GB RAM, gigabit Ethernet over USB 2.0, **micro-USB power** (not USB-C) and **full-size HDMI** (not micro) — both are Pi 4 conventions and both catch people out. 1 GB is ample: the coordinator routes, holds a 28 KB SQLite file and runs Tailscale; it never runs inference or synthesis. Needs 5V **2.5A** — undervoltage shows up as intermittent instability, not a clean failure. Wire it by Ethernet: it is the always-on component, and Wake-on-LAN needs it in the same broadcast domain as the PC. |
 
 **Tailscale is up** across all three devices as of 16 August. Use these names,
 never LAN addresses:
@@ -679,6 +679,13 @@ Expect roughly 4.7–5.5s. If it comes back much worse, check swap first.
 Everything before step 4 is hardware and networking with no code. Resist
 writing the coordinator until Wake-on-LAN is proven, because if it does not
 work the design changes.
+
+**0. Hardware.** A Pi 3 B+ needs: a 16–32 GB Class 10 / A1 microSD, a **5V 2.5A
+micro-USB** supply, and an Ethernet cable. The MacBook has a built-in SD reader,
+so no card reader is required — just the microSD-to-SD adapter that usually
+ships with the card. A monitor is optional if you configure the card headless,
+and the Pi 3 takes **full-size HDMI** if you do want one. A case and heatsink
+are worth it for something running continuously.
 
 **1. Flash and network the Pi.**
 Raspberry Pi OS Lite 64-bit, headless. In Raspberry Pi Imager's settings, set
