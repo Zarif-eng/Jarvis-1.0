@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from . import claims
 from . import tools as toolkit
 from .providers.base import ProviderError, Reply, ToolCall
 
@@ -134,6 +135,7 @@ class Agent:
             {"role": "user", "content": "{} {}".format(self._context_line(), user_text)}
         )
         self.last_tool_calls = []
+        challenged = False
 
         max_iters = self.config.max_tool_iterations if self.config else 8
 
@@ -146,6 +148,25 @@ class Agent:
 
             if not reply.wants_tools:
                 text = reply.text.strip()
+
+                # The prompt forbids claiming an action no tool performed, and
+                # the prompt is not enough — see claims.py. Checked in code, so
+                # it catches wordings nobody thought to forbid.
+                if not challenged and claims.is_unbacked(text, self.last_tool_calls):
+                    challenged = True
+                    self.messages.append({"role": "assistant", "content": text})
+                    # Pushed back rather than rewritten: rewriting only makes
+                    # the sentence honest, whereas this gives the model the
+                    # chance to make the *claim* honest by calling the tool.
+                    self.messages.append(
+                        {"role": "user", "content": claims.CORRECTION}
+                    )
+                    continue
+
+                if challenged and claims.is_unbacked(text, self.last_tool_calls):
+                    # Told once and said it again. Stop negotiating.
+                    text = claims.GAVE_UP
+
                 self.messages.append({"role": "assistant", "content": text})
                 self.memory.log(self.session_id, "assistant", text)
                 # Hand off and return — extraction must not delay the reply.
@@ -181,9 +202,6 @@ class Agent:
         return exhausted
 
     def _tool_schemas(self):
-        name = getattr(self.provider, "name", "")
-        if name == "anthropic":
-            return toolkit.as_anthropic_tools(self.config)
-        if name == "scripted":
-            return toolkit.TOOLS
-        return toolkit.as_openai_tools(self.config)
+        # Lives in tools.py so the warm-up can send the same block; see
+        # toolkit.schemas_for for why one copy matters.
+        return toolkit.schemas_for(self.provider, self.config)
