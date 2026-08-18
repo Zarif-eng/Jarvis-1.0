@@ -1,6 +1,6 @@
 # Jarvis — project handoff
 
-Everything needed to pick this up cold. Written 16 August 2026, end of phase 2.
+Everything needed to pick this up cold. Written 17 August 2026, end of phase 2.
 **Next up: phase 3 — Raspberry Pi coordinator and Wake-on-LAN.**
 
 ---
@@ -9,14 +9,14 @@ Everything needed to pick this up cold. Written 16 August 2026, end of phase 2.
 
 ### Before touching anything
 
-**Phase 2 is committed** as `324bc65` on the branch **`phase-2-voice`**, not on
-`main`. If it has not been merged yet:
+**Everything is committed and merged to `main`**, HEAD `828355e`, working tree
+clean, 110 tests passing. Confirm before starting:
 
-    cd "~/jarvis" && git checkout main && git merge phase-2-voice
+    cd "~/jarvis" && git status --short && git log --oneline -5
 
-That fast-forwards; nothing else is on `main`.
-
-    git status --short && git log --oneline -3
+`phase-2-voice` is a leftover branch fully contained in `main` and can be
+deleted (`git branch -d phase-2-voice`). There is no remote — this repo has
+never been pushed anywhere, so `main` is the only copy of all of it.
 
 **"Aisha" is a test fixture, not a real person.** It appears throughout the
 tests, the docs and the eval as the canonical example, and the user has
@@ -34,7 +34,7 @@ Mark Carney`) filed as a fact about the user, a captured credential
 Three checks, in ascending cost. Run them now to establish a baseline, and
 again after anything substantial. If a number moves, you did it.
 
-    # 1. 104 tests, ~2s, no model, microphone or voice service needed
+    # 1. 110 tests, ~2s, no model, microphone or voice service needed
     ./.venv/bin/python -m unittest discover -s tests -t .
 
     # 2. latency — needs the PC awake. Run twice: the first run pays
@@ -123,7 +123,7 @@ instrumentation plan. Read it before changing architecture.
 | Windows PC | **Primary worker** | RTX 5060 Ti 16 GB VRAM, Ryzen 5 7600X3D, 32 GB DDR5. Ollama 0.32.13, `qwen3:14b` pulled. LAN address moved `.144` → `.150`; use the Tailscale name, never the LAN IP. |
 | MacBook Pro M3 | Secondary worker + dev machine | 16 GB unified. Ollama installed, `qwen3:8b` pulled. |
 | iPhone 17 | Client only | Nothing built yet. |
-| Raspberry Pi | Coordinator — **phase 3, not set up** | **Pi 3 Model B+**: 1.4GHz Cortex-A53 (64-bit capable), 1 GB RAM, gigabit Ethernet over USB 2.0, **micro-USB power** (not USB-C) and **full-size HDMI** (not micro) — both are Pi 4 conventions and both catch people out. 1 GB is ample: the coordinator routes, holds a 28 KB SQLite file and runs Tailscale; it never runs inference or synthesis. Needs 5V **2.5A** — undervoltage shows up as intermittent instability, not a clean failure. Wire it by Ethernet: it is the always-on component, and Wake-on-LAN needs it in the same broadcast domain as the PC. |
+| Raspberry Pi | Coordinator — **phase 3, not set up** | **Pi 3 Model B+**: 1.4GHz Cortex-A53 (64-bit capable), 1 GB RAM, gigabit Ethernet over USB 2.0, **micro-USB power** (not USB-C) and **full-size HDMI** (not micro) — both are Pi 4 conventions and both catch people out. 1 GB is ample: the coordinator routes, holds a 28 KB SQLite file and runs Tailscale; it never runs inference or synthesis. Needs 5V **2.5A** — undervoltage shows up as intermittent instability, not a clean failure. Ethernet is preferred for an always-on coordinator, but **wifi is not blocking** — broadcast frames already cross this wifi to the PC (the PC's MAC was resolved by ARP from the Mac over wifi), so a magic packet should too. Cable expected within a couple of weeks. |
 
 **Tailscale is up** across all three devices as of 16 August. Use these names,
 never LAN addresses:
@@ -262,7 +262,7 @@ name and its own transport.
 
 ## 4. What is built (phases 1 and 2)
 
-104 tests, all passing, in about 2 seconds. No model, microphone or voice
+110 tests, all passing, in about 2 seconds. No model, microphone or voice
 service needed —
 a scripted provider stands in for the model and the socket is driven directly.
 
