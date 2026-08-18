@@ -714,18 +714,30 @@ user is away is a coordinator that is down.
 **3. Prove Wake-on-LAN, before writing anything.**
 
 This is the step that can kill the design, so do it first and do it honestly.
+**It does not need the Pi** — `jarvis/wake.py` sends the packet from anywhere,
+so this can be settled from the Mac weeks before the Pi is set up:
+
+    ./.venv/bin/python -m jarvis.wake --status workstation
+    ./.venv/bin/python -m jarvis.wake aa:bb:cc:dd:ee:ff --host workstation
+
+**Wifi is very probably fine**, contrary to the usual advice, and there is
+evidence for it: the PC's MAC was resolved by ARP *from the Mac over wifi*, and
+ARP is a broadcast. If broadcast frames already cross from wifi to the PC, a
+magic packet will too. Ethernet is still preferable for an always-on
+coordinator, but a missing cable is not a reason to delay this test.
 
 On the PC: enable Wake-on-LAN in the BIOS/UEFI, then in Windows under Device
 Manager ▸ the network adapter ▸ Power Management, allow the device to wake the
 computer and permit only a magic packet. Windows **Fast Startup** must be off —
 it hibernates rather than sleeps, and a hibernated NIC does not listen.
 
-From the Pi, on the same LAN:
+Then sleep the PC and try it for real, from the Mac:
 
-    sudo apt install wakeonlan
-    wakeonlan aa:bb:cc:dd:ee:ff
+    ./.venv/bin/python -m jarvis.wake aa:bb:cc:dd:ee:ff --host workstation
 
-Then sleep the PC and try it for real. Verify the wake survives: (a) a short
+That waits for the machine to answer rather than reporting success the moment
+the packet leaves — nothing acknowledges a magic packet, so "sent" means
+nothing on its own. Verify the wake survives: (a) a short
 sleep, (b) an overnight sleep — some NICs drop power after a while, which is
 the failure that only shows up in real use, and (c) a full power cycle of the
 PC, since some BIOS settings do not persist.
