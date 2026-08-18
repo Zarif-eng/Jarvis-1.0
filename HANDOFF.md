@@ -69,9 +69,12 @@ docstring before "fixing" one.
 | | |
 |---|---|
 | **Gate** | A request from cellular wakes a sleeping PC and returns an answer |
-| **Blocked on** | The Pi. It is not set up at all — no OS, no network, nothing |
+| **Blocked on** | The Pi (not set up at all) for the build; an **Ethernet cable at the PC** for the gate |
 | **Already done** | Tailscale, across Mac, PC and iPhone. That was phase 3 work pulled forward |
-| **Untested** | Wake-on-LAN. The whole away-from-home story rests on it |
+| **Untested** | Wake-on-LAN — and it cannot be tested until the PC is wired. See below |
+
+Build order is unaffected: steps 1, 2, 4 and 5 need no Wake-on-LAN. Only the
+gate does.
 
 ### The one architectural thing to get right
 
@@ -91,10 +94,26 @@ Tailscale gets the *request* to the Pi from anywhere. The LAN gets the *magic
 packet* to the PC. Neither substitutes for the other. Verify Wake-on-LAN early
 — before building any routing logic on the assumption that it works.
 
-The PC's MAC address, recorded while it was reachable, because you cannot ARP a
-sleeping machine:
+**The PC is on wifi, and that blocks Wake-on-LAN.** Wake over wireless
+(WoWLAN) is a laptop feature; desktop wifi cards generally power down entirely
+in S3 and are not listening for a magic packet. Ethernet NICs keep a trickle of
+power for exactly this. So the Ethernet cable — expected within a couple of
+weeks of 17 August — **is for the PC, not the Pi**, and phase 3's gate cannot
+be met until it arrives.
 
-    aa:bb:cc:dd:ee:ff      (192.168.1.150, workstation)
+**Decided:** leave the PC awake until then. Everything else in phase 3 — the
+Pi, Tailscale, the coordinator, routing — is independent of Wake-on-LAN and can
+be built and tested meanwhile. Only the gate waits.
+
+    aa:bb:cc:dd:ee:ff      the PC's **wifi** MAC (192.168.1.150)
+
+**Do not send a magic packet to that address once the PC is wired.** It was
+resolved by ARP over wifi, so it belongs to the wireless adapter; plugging in
+Ethernet gives the PC a different MAC and this one goes nowhere. The failure
+looks like "Wake-on-LAN is broken" rather than "wrong address". Capture the
+wired MAC when the cable arrives:
+
+    Get-NetAdapter | Format-Table Name, InterfaceDescription, MacAddress, Status
 
 ---
 
@@ -123,7 +142,7 @@ instrumentation plan. Read it before changing architecture.
 | Windows PC | **Primary worker** | RTX 5060 Ti 16 GB VRAM, Ryzen 5 7600X3D, 32 GB DDR5. Ollama 0.32.13, `qwen3:14b` pulled. LAN address moved `.144` → `.150`; use the Tailscale name, never the LAN IP. |
 | MacBook Pro M3 | Secondary worker + dev machine | 16 GB unified. Ollama installed, `qwen3:8b` pulled. |
 | iPhone 17 | Client only | Nothing built yet. |
-| Raspberry Pi | Coordinator — **phase 3, not set up** | **Pi 3 Model B+**: 1.4GHz Cortex-A53 (64-bit capable), 1 GB RAM, gigabit Ethernet over USB 2.0, **micro-USB power** (not USB-C) and **full-size HDMI** (not micro) — both are Pi 4 conventions and both catch people out. 1 GB is ample: the coordinator routes, holds a 28 KB SQLite file and runs Tailscale; it never runs inference or synthesis. Needs 5V **2.5A** — undervoltage shows up as intermittent instability, not a clean failure. Ethernet is preferred for an always-on coordinator, but **wifi is not blocking** — broadcast frames already cross this wifi to the PC (the PC's MAC was resolved by ARP from the Mac over wifi), so a magic packet should too. Cable expected within a couple of weeks. |
+| Raspberry Pi | Coordinator — **phase 3, not set up** | **Pi 3 Model B+**: 1.4GHz Cortex-A53 (64-bit capable), 1 GB RAM, gigabit Ethernet over USB 2.0, **micro-USB power** (not USB-C) and **full-size HDMI** (not micro) — both are Pi 4 conventions and both catch people out. 1 GB is ample: the coordinator routes, holds a 28 KB SQLite file and runs Tailscale; it never runs inference or synthesis. Needs 5V **2.5A** — undervoltage shows up as intermittent instability, not a clean failure. Ethernet is preferred for the coordinator but is not the blocker — **the PC being on wifi is**. See section 0: a desktop wifi card does not listen for magic packets in sleep, so the cable is needed at the PC end before Wake-on-LAN can work at all. |
 
 **Tailscale is up** across all three devices as of 16 August. Use these names,
 never LAN addresses:
@@ -711,11 +730,15 @@ Consider `sudo tailscale up --ssh` so the Pi is reachable from anywhere, and
 enable key expiry exemption for it — a coordinator whose key expires while the
 user is away is a coordinator that is down.
 
-**3. Prove Wake-on-LAN, before writing anything.**
+**3. Prove Wake-on-LAN — deferred until the PC is wired.**
 
-This is the step that can kill the design, so do it first and do it honestly.
-**It does not need the Pi** — `jarvis/wake.py` sends the packet from anywhere,
-so this can be settled from the Mac weeks before the Pi is set up:
+This was meant to come first because it can kill the design. It cannot be run
+yet: the PC is on wifi and desktop wifi cards do not wake from sleep. Until the
+cable arrives the PC stays awake, and steps 4 and 5 proceed without it.
+
+When the cable is in, do this *before* building anything on top of it. It does
+not need the Pi — `jarvis/wake.py` sends the packet from anywhere on the
+segment, so it can be settled from the Mac:
 
     ./.venv/bin/python -m jarvis.wake --status workstation
     ./.venv/bin/python -m jarvis.wake aa:bb:cc:dd:ee:ff --host workstation
