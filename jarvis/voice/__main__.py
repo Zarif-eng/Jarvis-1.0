@@ -13,6 +13,7 @@ from ..config import Config
 from ..extraction import BackgroundExtractor
 from ..memory import Memory
 from ..providers import ProviderError, build
+from ..warmup import Warmer
 from . import protocol
 from .daemon import VoiceDaemon
 from .speech import VoiceService
@@ -45,6 +46,9 @@ def main(argv=None):
     parser.add_argument("--quiet", action="store_true", help="do not log turns")
     parser.add_argument("--no-voice", action="store_true",
                         help="skip the butler voice; clients synthesise the text")
+    parser.add_argument("--no-warmup", action="store_true",
+                        help="skip the startup warm-up; the first turn pays the "
+                             "prompt and tool-schema prefill itself")
     args = parser.parse_args(argv)
 
     config = Config()
@@ -57,6 +61,8 @@ def main(argv=None):
             config.ollama_model = args.model
     if args.no_extract:
         config.auto_extract = False
+    if args.no_warmup:
+        config.warmup = False
     config.ensure_home()
 
     try:
@@ -123,6 +129,13 @@ def main(argv=None):
         print("error: cannot bind {}:{} ({})".format(args.host, args.port, exc),
               file=sys.stderr)
         return 2
+
+    # After bind, so a daemon that cannot listen does not go and wake a worker
+    # for nothing — and on its own thread, so the socket is accepting while the
+    # model prefills. Failure here is logged and ignored: an unreachable worker
+    # at startup is the normal state of a sleeping PC, not a reason not to run.
+    if config.warmup:
+        Warmer(config.db_path, provider, config, on_log=log).start()
 
     try:
         daemon.serve_forever()

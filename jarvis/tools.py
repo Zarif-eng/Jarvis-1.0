@@ -362,3 +362,21 @@ def as_anthropic_tools(config=None):
         {"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
         for t in available(config)
     ]
+
+
+def schemas_for(provider, config=None):
+    """The tool schemas a given provider wants, in its own wire format.
+
+    One source of truth on purpose. `Agent._tool_schemas()` used to hold this
+    dispatch, and the warm-up needs the *identical* list — a warm-up that sends
+    a different tool block from the real turns warms a prefix nothing else uses
+    and buys nothing, while still looking like it worked. Two copies of this
+    would drift silently and the only symptom would be a latency number that
+    quietly stopped improving.
+    """
+    name = getattr(provider, "name", "")
+    if name == "anthropic":
+        return as_anthropic_tools(config)
+    if name == "scripted":
+        return TOOLS
+    return as_openai_tools(config)

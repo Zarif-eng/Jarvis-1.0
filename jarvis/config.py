@@ -69,6 +69,14 @@ class Config:
     # can't loop forever.
     max_tool_iterations: int = int(os.environ.get("JARVIS_MAX_TOOL_ITERS", "8"))
 
+    # Send one representative request at startup so the first real turn is not
+    # the one that pays to prefill the system prompt and tool schemas. Distinct
+    # from keep_alive, which holds the weights and does nothing for the prompt:
+    # a restart with resident weights still measured 4.01-4.25s on its first
+    # tool-calling turn. See warmup.py. Off is for tests and for measuring the
+    # cold number on purpose.
+    warmup: bool = _env_bool("JARVIS_WARMUP", True)
+
     @property
     def db_path(self):
         return self.home / "jarvis.db"

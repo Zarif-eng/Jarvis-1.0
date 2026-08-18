@@ -221,11 +221,17 @@ the injected fact block — the tool path is the exception, not the rule, so the
 3.51s to complete: the gate is about when the silence ends, and a spoken
 acknowledgement ends it honestly.
 
-**Warming the model is not enough.** A trivial warm-up prompt loads the weights
-but leaves the first *real* request paying prefill on the full system prompt and
-tool schemas. On the 14B that first tool-calling turn measured 4.01s and missed
-the gate; the identical turn on the next run measured 1.02s. Anything that
-pre-warms must send a representative request, not "hi".
+**Warming the weights is not warming the model.** `JARVIS_KEEP_ALIVE` keeps
+the weights in VRAM and does nothing for the prompt: the first *real* request
+still pays to prefill the system prompt and the tool schemas, which are the
+large fixed prefix of every call. So the warm-up has to be representative —
+same prompt, same tools — or it warms a prefix nothing else uses. A bare "hi"
+with no tools attached was tried and bought almost nothing.
+
+| first turn against a cold model | |
+|---|---|
+| no warm-up | 4.30s — misses the gate |
+| representative warm-up (3.83s, off the reply path) | **0.95s** |
 
 The figures above are the brain only. The microphone adds its endpointing wait
 (0.9s of silence, charged to the gate — the user is already waiting) and the

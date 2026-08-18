@@ -1,0 +1,131 @@
+// Jarvis tailnet access policy — DRAFT, not yet applied.
+//
+// Why this exists
+// ---------------
+// The voice protocol has no authentication. On loopback that was fine: reaching
+// the socket already meant having the machine. Phase 3 step 4 moves the brain to
+// the Pi and binds it off loopback so the phone can reach it, and at that moment
+// anything on the tailnet can read every fact Jarvis holds and write new ones it
+// will treat as true. The daemon prints a warning when bound off-loopback; that
+// is a signpost, not a control. This file is the control.
+//
+// Paste into the admin console: https://login.tailscale.com/admin/acls
+// HuJSON — comments and trailing commas are legal here, unlike strict JSON.
+//
+// BEFORE YOU SAVE, READ THIS
+// --------------------------
+// This is default-deny. Tailscale denies anything no grant allows, so every
+// path not written below stops working the moment it is saved — including ones
+// nobody remembered were load-bearing. Two specific hazards:
+//
+//   1. The Pi is headless and on wifi. Lose SSH to it and recovery means
+//      pulling the SD card out and putting it back in the Mac. The Mac -> Pi
+//      SSH grant below is the thing standing between you and that, so do not
+//      "tidy it away" as unused.
+//   2. Use the admin console's preview/test button before saving. The `tests`
+//      block at the bottom is checked on save and refuses a policy that breaks
+//      the flows Jarvis actually needs — that is what it is for.
+//
+// The Pi's address is a placeholder. Fill it in after `tailscale up` on the Pi
+// and confirm with: /Applications/Tailscale.app/Contents/MacOS/Tailscale status
+{
+  // Tailscale IPs are stable per device, so naming them here is safe and reads
+  // better than 100.x addresses scattered through the grants. These are also
+  // the aliases the `tests` block uses as sources — tests accept host aliases
+  // but not bare IPs.
+  "hosts": {
+    "mac":   "100.100.100.1", // laptop — dev machine, TTS, phase 6 fallback worker
+    "pc":    "100.100.100.2",   // workstation — primary inference worker
+    "phone": "100.100.100.3",  // phone — client only, never a worker
+    "pi":    "100.100.100.4",      // jarvis-pi — PLACEHOLDER, replace once it joins
+  },
+
+  "grants": [
+    // ---- clients reach the coordinator, and nothing else ------------------
+    //
+    // 8765 is the voice protocol. This is the grant that matters: it is the
+    // socket with no authentication in front of it, and after this policy the
+    // only things that can open it are the phone and the dev machine.
+    {
+      "src": ["phone", "mac"],
+      "dst": ["pi"],
+      "ip":  ["tcp:8765"],
+    },
+
+    // ---- the coordinator reaches its workers ------------------------------
+    //
+    // Ollama on the PC. The Pi never runs inference; it routes to this.
+    {
+      "src": ["pi"],
+      "dst": ["pc"],
+      "ip":  ["tcp:11434"],
+    },
+    // The butler voice on the Mac. mlx-audio is Apple Silicon only, so
+    // synthesis cannot follow the brain onto the Pi — it stays here and the Pi
+    // fetches audio per sentence over the tailnet. If synthesis later moves to
+    // the PC's GPU, this grant moves to `pc` and nothing else changes.
+    {
+      "src": ["pi"],
+      "dst": ["mac"],
+      "ip":  ["tcp:8770"],
+    },
+
+    // ---- the dev machine ---------------------------------------------------
+    //
+    // Ollama direct, which is how the REPL, smoke tests and eval are run.
+    {
+      "src": ["mac"],
+      "dst": ["pc"],
+      "ip":  ["tcp:11434"],
+    },
+    // SSH to the coordinator. This is the administrative lifeline to a headless
+    // box — see hazard 1 at the top of this file.
+    {
+      "src": ["mac"],
+      "dst": ["pi"],
+      "ip":  ["tcp:22"],
+    },
+  ],
+
+  // Tailscale SSH, if the Pi was brought up with `tailscale up --ssh`. Keyed on
+  // the user rather than the device, so it survives the Mac being replaced.
+  // `accept` rather than `check` because a coordinator that demands periodic
+  // browser re-authentication is a coordinator that is down when you are away.
+  "ssh": [
+    {
+      "action": "accept",
+      "src":    ["autogroup:member"],
+      "dst":    ["autogroup:self"],
+      "users":  ["autogroup:nonroot", "owner"],
+    },
+  ],
+
+  // Checked when the policy is saved; a policy that breaks these is rejected.
+  // The denies are the point — they are the properties this file exists to
+  // create, so if a later edit quietly re-opens the brain socket, saving fails.
+  "tests": [
+    {
+      "src": "phone",
+      "accept": ["pi:8765"],
+      // A client is a client. It never talks to a worker directly, and a phone
+      // that can reach Ollama is a phone that can bypass the coordinator's
+      // memory and routing entirely.
+      "deny": ["pc:11434", "mac:8770", "pi:22"],
+    },
+    {
+      "src": "pi",
+      "accept": ["pc:11434", "mac:8770"],
+    },
+    {
+      "src": "mac",
+      "accept": ["pc:11434", "pi:8765", "pi:22"],
+    },
+    {
+      // The worker never initiates. It answers on connections the Pi already
+      // opened, which is stateful and needs no grant — so a compromised PC
+      // cannot turn around and rewrite memory on the coordinator.
+      "src": "pc",
+      "deny": ["pi:8765", "pi:22", "mac:8770"],
+    },
+  ],
+}

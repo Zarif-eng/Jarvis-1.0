@@ -10,7 +10,7 @@ Everything needed to pick this up cold. Written 17 August 2026, end of phase 2.
 ### Before touching anything
 
 **Everything is committed and merged to `main`**, HEAD `828355e`, working tree
-clean, 110 tests passing. Confirm before starting:
+clean, 119 tests passing. Confirm before starting:
 
     cd "~/jarvis" && git status --short && git log --oneline -5
 
@@ -34,7 +34,7 @@ Mark Carney`) filed as a fact about the user, a captured credential
 Three checks, in ascending cost. Run them now to establish a baseline, and
 again after anything substantial. If a number moves, you did it.
 
-    # 1. 110 tests, ~2s, no model, microphone or voice service needed
+    # 1. 119 tests, ~2s, no model, microphone or voice service needed
     ./.venv/bin/python -m unittest discover -s tests -t .
 
     # 2. latency — needs the PC awake. Run twice: the first run pays
@@ -281,7 +281,7 @@ name and its own transport.
 
 ## 4. What is built (phases 1 and 2)
 
-110 tests, all passing, in about 2 seconds. No model, microphone or voice
+119 tests, all passing, in about 2 seconds. No model, microphone or voice
 service needed —
 a scripted provider stands in for the model and the socket is driven directly.
 
@@ -296,11 +296,19 @@ jarvis/
 ├── tools.py         remember / recall / list_facts / forget / search_history
 │                    / look_up / web_search. Neutral schemas; converted per
 │                    provider. available() withholds web_search without a key.
+│                    schemas_for() is the one place the per-provider format is
+│                    chosen — the agent and the warm-up must send the same block
 ├── web.py           Wikipedia (no key) and search backends (tavily / ollama /
 │                    brave), stdlib HTTP only. Fetched text is labelled as
 │                    third-party content, never as instruction.
 ├── agent.py         Agent.turn() — the loop. Facts in the system prompt,
 │                    volatile context (timestamp) in the user turn.
+├── warmup.py        one representative request at startup so the first real
+│                    turn does not pay the prompt + tool-schema prefill.
+│                    Never dispatches a tool, never writes to memory
+├── wake.py          Wake-on-LAN. Magic packet, stdlib only, no privileges.
+│                    Derives the subnet broadcast rather than guessing it —
+│                    this LAN is a /22
 ├── extraction.py    extract_facts(), SyncExtractor (tests),
 │                    BackgroundExtractor (worker thread, own DB connection).
 │                    MAX_INFERRED_CONFIDENCE = 0.7
@@ -335,7 +343,7 @@ macos/JarvisVoice/   the microphone and the speaker, in Swift
 └── build.sh         compile, bundle, ad-hoc sign
 
 tests/  test_memory.py  test_agent.py  test_providers.py  test_extraction.py
-        test_voice.py
+        test_voice.py  test_warmup.py
 smoke_test.py           live end-to-end run against a real model
 voice_smoke_test.py     drives the socket with a real model, reports the gate
 eval_intelligence.py    graded reasoning battery; ASR cases are real transcripts
@@ -360,6 +368,7 @@ caller passes nothing and is unaffected.
 | `JARVIS_EXTRACT_IDLE` | `2.0` | Seconds of quiet before a queued extraction runs. `0` disables |
 | `JARVIS_THINK` | `false` | Reasoning mode. ~25x latency cost |
 | `JARVIS_MAX_TOOL_ITERS` | `8` | |
+| `JARVIS_WARMUP` | `true` | Representative request at startup, so the first turn does not pay the prefill. `--no-warmup` on the daemon |
 | `JARVIS_TTS_URL` | `http://127.0.0.1:8770` | The voice service. Empty, or `--no-voice`, and clients synthesise the text |
 | `JARVIS_SEARCH_PROVIDER` | `tavily` | `tavily`, `ollama` or `brave` |
 | `JARVIS_SEARCH_KEY` | *(from `~/.zshenv`)* | Without it `web_search` is withheld. Wikipedia works regardless |
@@ -630,6 +639,12 @@ Each was found by running the thing for real, not by reading the code.
   control, and they are cheapest to set up now, while the tailnet is being
   built.** A shared secret in the `hello` frame would be the in-protocol
   version if ACLs ever prove not to be enough.
+  **Drafted, not applied:** `ops/tailscale-acl.hujson` — default-deny, with the
+  Pi's address left as a placeholder until it joins. Read the hazards at the top
+  before saving it: it is default-deny, so every path not written down stops
+  working, and the Pi is a headless box on wifi whose only lifeline is the
+  Mac→Pi SSH grant. The `tests` block encodes the properties as assertions, so
+  a later edit that quietly re-opens the brain socket fails to save.
 - ~~The end-to-end voice latency has never been measured~~ — **measured**, with
   a real voice: 2005, 2340, 2271, 2192 ms end of speech to first audio, all
   inside the 3s gate. The app adds only ~20ms over the brain's own figure, and
@@ -638,12 +653,33 @@ Each was found by running the thing for real, not by reading the code.
 - **The Anthropic provider has never made a live call.** Its wire-format
   conversion is unit-tested (`tests/test_providers.py`) but unproven end to
   end. Needs an API key.
-- **Cold-start still misses the gate**, even with `JARVIS_KEEP_ALIVE` (which
-  *is* built, default 30m). Keep-alive stops the weights unloading; it does not
-  pre-fill the system prompt and tool schemas, and the first tool-calling turn
-  after a restart measured 4.01–4.25s against a 3s target. A warm-up that sends
-  a *representative* request — tools attached, real system prompt — is the
-  missing piece and is not built.
+- ~~**Cold-start still misses the gate**~~ — **built and measured**, 17 August.
+  `jarvis/warmup.py` sends one representative request at daemon startup: the
+  real system prompt and the real tool schemas, which are the fixed prefix
+  every turn pays to prefill. Measured against the PC on qwen3:14b, weights
+  evicted before each run so the model was genuinely cold:
+
+  | first tool-calling turn | |
+  |---|---|
+  | cold, no warm-up | 12.15s then 5.29s |
+  | with warm-up | **1.92s, 1.96s** |
+
+  Re-measured independently on 18 August, weights evicted the same way:
+  **4.30s → 0.95s**, a FAIL on the 3s gate turned into a PASS, with the
+  warm-up itself costing 3.83s off the reply path. Different absolute
+  numbers, same effect — which is the point of measuring it twice.
+
+  −64% on the best cold run, and the variance collapses — the cold pair spans
+  7s, the warmed pair 40ms. **The total wall clock is unchanged** (3.6–3.8s of
+  warm-up plus a ~1.9s turn); what moved is *who waits for it*. The prefill is
+  now paid at startup with nobody listening instead of by the first sentence
+  spoken. Against the ~5s butler gate that is the difference between a first
+  turn at roughly 9s (5.3s brain + ~3.6s synthesis) and one at the gate.
+
+  `JARVIS_WARMUP=false` or `--no-warmup` turns it off, which is how the cold
+  number above was taken. Startup only, deliberately not on a timer: re-warming
+  inside the 30m keep-alive window is just `JARVIS_KEEP_ALIVE=-1` with extra
+  steps, and that was already turned down for parking ~9.6GB on a gaming PC.
 - **The microphone transcribes the entire room, continuously.** The real log is
   mostly background video and other people's conversation — hundreds of lines
   of Brawl Stars commentary, a Michael Jackson documentary, adverts. None of it
@@ -713,9 +749,38 @@ card — otherwise it needs a monitor and keyboard. Prefer **Ethernet** if the P
 can reach the router by cable: the coordinator is the always-on component, and
 Wake-on-LAN depends on it sharing a broadcast domain with the PC.
 
-Confirm before continuing: `ssh <user>@<pi-hostname>.local` works, and
-`python3 --version` is 3.9 or newer. Pi OS Bookworm ships 3.11, which is fine —
-the code is written to 3.9 syntax and runs on anything newer.
+**Checked 17 August 2026, because both of these were stale here:**
+
+- **Pi OS is Trixie now** (Debian 13, released 18 Jun 2026, kernel 6.18, 501 MB
+  for Lite 64-bit). Bookworm has moved to Legacy. Trixie ships Python 3.13,
+  which is fine — the code is 3.9 syntax and runs on anything newer. It also
+  enforces PEP 668, so `pip install` outside a venv is refused; the brain needs
+  its own venv on the Pi exactly as it has one on the Mac.
+- **Imager's OS customisation has a live bug**
+  ([#1439](https://github.com/raspberrypi/rpi-imager/issues/1439), open): on
+  2.0.3 and 2.0.6, flashes *after the first* silently applied only the
+  hostname. User account and SSH settings were dropped; wifi survived. For a
+  headless Pi that is the worst possible failure — it boots, joins wifi, and
+  cannot be logged into. **Use 2.0.11.1 or newer** (2.0.11, 14 Aug, fixed
+  credential handling and added a check that the customisation files landed).
+
+Either way, do not trust it: **read the boot partition before ejecting the
+card.** The Mac mounts it as `/Volumes/bootfs`, and the first-boot config is
+plain text sitting on it —
+
+    ls /Volumes/bootfs
+    cat /Volumes/bootfs/custom.toml       # rpi-preseed, current format
+    cat /Volumes/bootfs/user-data         # cloud-init, if that was used
+    cat /Volumes/bootfs/firstrun.sh       # older format
+
+Confirm the hostname, the username, the SSH public key and the wifi SSID are
+actually in there. Thirty seconds against an unrecoverable Pi.
+
+Prefer **public-key SSH only**. The key for this is already generated:
+`~/.ssh/jarvis_pi` on the Mac, public half in `~/.ssh/jarvis_pi.pub`.
+
+Confirm before continuing: `ssh -i ~/.ssh/jarvis_pi <user>@<pi-hostname>.local`
+works, and `python3 --version` is 3.9 or newer.
 
 **2. Put the Pi on the tailnet.**
 
@@ -814,8 +879,8 @@ Also worth doing, none of them blocking:
   used with every device on the same wifi; turn wifi off on the iPhone and
   confirm it still reaches `workstation`. That is the claim Tailscale is
   here to make and it is unverified.
-- **A representative warm-up request**, which is the remaining cold-start gap.
-- **Tailscale ACLs**, cheapest now while the tailnet is small.
+- **Tailscale ACLs** — drafted at `ops/tailscale-acl.hujson`; apply once the
+  Pi has joined and its tailnet address can replace the placeholder.
 
 ### Do not undo these without reading why
 
