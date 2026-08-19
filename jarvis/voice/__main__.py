@@ -106,7 +106,7 @@ def main(argv=None):
             voice.reset()
 
     daemon = VoiceDaemon(build_agent, host=args.host, port=args.port, model=model,
-                         on_log=log, voice=voice)
+                         on_log=log, voice=voice, token=config.voice_token)
 
     print("Jarvis voice daemon — {}:{}".format(config.provider, model))
     print("Memory: {}".format(config.db_path))
@@ -118,10 +118,16 @@ def main(argv=None):
     # the control; say so rather than letting it happen quietly.
     if not _is_loopback(args.host):
         print()
-        print("  WARNING: bound to {} — this socket has no authentication.".format(
-            args.host))
-        print("  Anything that can reach it can read and rewrite memory.")
-        print("  Restrict it with Tailscale ACLs before relying on this.")
+        if config.voice_token:
+            print("  Bound to {} — clients must present JARVIS_VOICE_TOKEN.".format(
+                args.host))
+            print("  That is defence in depth, not the control: restrict reach")
+            print("  with Tailscale ACLs too (see ops/tailscale-acl.hujson).")
+        else:
+            print("  WARNING: bound to {} — this socket has no authentication.".format(
+                args.host))
+            print("  Anything that can reach it can read and rewrite memory.")
+            print("  Set JARVIS_VOICE_TOKEN, and restrict it with Tailscale ACLs.")
         print()
     try:
         daemon.bind()

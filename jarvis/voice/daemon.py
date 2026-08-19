@@ -10,6 +10,7 @@ provider. It is a second front end, not a second brain.
 """
 
 import base64
+import hmac
 import select
 import socket
 import time
@@ -25,6 +26,18 @@ IDLE_TIMEOUT_SECONDS = 3600
 
 def _now_ms():
     return int(time.time() * 1000)
+
+
+def _token_ok(expected, presented):
+    """Constant-time comparison.
+
+    A plain `==` leaks the length of the matching prefix through timing, which
+    over a network is enough to recover a secret one character at a time. The
+    cost of doing it properly is one import.
+    """
+    if not expected:
+        return True
+    return hmac.compare_digest(str(expected), str(presented or ""))
 
 
 class VoiceDaemon:
@@ -43,7 +56,7 @@ class VoiceDaemon:
 
     def __init__(self, agent_factory, host=protocol.DEFAULT_HOST,
                  port=protocol.DEFAULT_PORT, model="unknown", on_log=None,
-                 voice=None):
+                 voice=None, token=""):
         # Accepting an Agent directly would work right up until someone served
         # from a thread, then fail as a timeout rather than an error.
         if not callable(agent_factory):
@@ -56,6 +69,8 @@ class VoiceDaemon:
         # Optional VoiceService. Without one the client synthesises the text
         # itself, which is how this worked before the butler voice existed.
         self.voice = voice
+        # Shared secret. Empty disables the check, which is right on loopback.
+        self.token = token or ""
         self.host = host
         self.port = port
         self.model = model
@@ -133,6 +148,11 @@ class VoiceDaemon:
         # own buffer can hold a complete frame that select() cannot see, and
         # the loop would block with data already in hand.
         buffer = b""
+        # Nothing but `hello` is served until the client proves itself. The
+        # check guards the loop rather than the hello handler: a client that
+        # skipped the handshake and went straight to `utterance` would
+        # otherwise be served without ever presenting a token.
+        authenticated = not self.token
         while True:
             readable, _, _ = select.select(self._watched_sockets(client), [], [])
 
@@ -158,6 +178,19 @@ class VoiceDaemon:
                     continue
 
                 kind = message.get("type")
+
+                if not authenticated:
+                    if kind == "hello" and _token_ok(self.token, message.get("token")):
+                        authenticated = True
+                    else:
+                        # Say why, then hang up. A client with the wrong secret
+                        # is misconfigured far more often than hostile, and
+                        # silence would send its owner hunting a network fault.
+                        self.on_log("refused {}: bad or missing token".format(
+                            message.get("client", "?")))
+                        send(protocol.denied())
+                        return
+
                 if kind == "hello":
                     self.on_log("hello from {}".format(message.get("client", "?")))
                     send(protocol.ready(self.agent.session_id, self.model,

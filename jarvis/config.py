@@ -65,6 +65,14 @@ class Config:
     # its own synthesiser instead, which is what happened before this existed.
     tts_url: str = os.environ.get("JARVIS_TTS_URL", "http://127.0.0.1:8770")
 
+    # Shared secret a voice client must present. Empty means no check, which
+    # is correct on loopback — reaching the socket already means having the
+    # machine. It stops being correct in phase 3, when the brain binds off
+    # loopback so the phone can reach it and anything on the tailnet can then
+    # read every fact and write new ones. Tailscale ACLs are the primary
+    # control; this is defence in depth for when an ACL is wrong.
+    voice_token: str = os.environ.get("JARVIS_VOICE_TOKEN", "")
+
     # Ceiling on tool round-trips in a single turn, so a confused model
     # can't loop forever.
     max_tool_iterations: int = int(os.environ.get("JARVIS_MAX_TOOL_ITERS", "8"))

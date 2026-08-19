@@ -35,7 +35,16 @@ final class BrainClient {
             case .ready:
                 self.isConnected = true
                 self.onStatus?("connected")
-                self.send(["type": "hello", "client": "mac-voice", "version": 1])
+                var hello: [String: Any] = ["type": "hello", "client": "mac-voice",
+                                            "version": 1]
+                // Matches JARVIS_VOICE_TOKEN on the brain. Absent when the
+                // brain is on loopback and has none configured; required once
+                // it binds to the tailnet in phase 3.
+                if let token = ProcessInfo.processInfo.environment["JARVIS_VOICE_TOKEN"],
+                   !token.isEmpty {
+                    hello["token"] = token
+                }
+                self.send(hello)
                 self.receiveLoop()
             case .waiting(let error):
                 self.isConnected = false

@@ -629,22 +629,21 @@ Each was found by running the thing for real, not by reading the code.
   `ollama`, `brave`. **Brave's card-free tier was withdrawn** and now requires
   a card with no spending cap — checked August 2026, do not reach for it from
   memory.
-- **The voice protocol has no authentication.** Bound to loopback that is
-  fine — reaching it already means having the machine. It becomes a real
-  problem in phase 4, when the iPhone needs to reach the brain across the
-  tailnet: anything that can open the socket can read every fact Jarvis holds
-  and write new ones it will treat as true, including a compromised device on
-  the tailnet. The daemon now prints a warning when bound anywhere other than
-  loopback, which is a signpost and not a control. **Tailscale ACLs are the
-  control, and they are cheapest to set up now, while the tailnet is being
-  built.** A shared secret in the `hello` frame would be the in-protocol
-  version if ACLs ever prove not to be enough.
-  **Drafted, not applied:** `ops/tailscale-acl.hujson` — default-deny, with the
-  Pi's address left as a placeholder until it joins. Read the hazards at the top
-  before saving it: it is default-deny, so every path not written down stops
-  working, and the Pi is a headless box on wifi whose only lifeline is the
-  Mac→Pi SSH grant. The `tests` block encodes the properties as assertions, so
-  a later edit that quietly re-opens the brain socket fails to save.
+- ~~**The voice protocol has no authentication**~~ — **fixed**, 18 August.
+  `JARVIS_VOICE_TOKEN` is a shared secret a client presents in its `hello`
+  frame; an empty value disables the check, which is right on loopback and
+  keeps the current setup working unchanged. Compared with
+  `hmac.compare_digest`, because a plain `==` leaks the matching prefix through
+  timing. The guard sits on the read loop rather than the hello handler — a
+  client that skipped the handshake and went straight to `utterance` would
+  otherwise be served without ever presenting one. A refused client is told
+  why and hung up on, since a wrong secret is far more often a misconfiguration
+  than an attack, and silence would send its owner hunting a network fault.
+  The macOS app reads the same variable from its environment.
+
+  **This is defence in depth, not the control.** Tailscale ACLs are the
+  control, and the draft policy is `ops/tailscale-acl.hujson`, still unapplied.
+  The token is what stands up when an ACL is wrong.
 - ~~The end-to-end voice latency has never been measured~~ — **measured**, with
   a real voice: 2005, 2340, 2271, 2192 ms end of speech to first audio, all
   inside the 3s gate. The app adds only ~20ms over the brain's own figure, and

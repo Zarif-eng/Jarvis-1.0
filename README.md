@@ -256,6 +256,7 @@ All via environment variables.
 | `JARVIS_SEARCH_PROVIDER` | `tavily` | `tavily`, `ollama` or `brave` |
 | `JARVIS_SEARCH_KEY` | *(unset)* | Without it the `web_search` tool is withheld. Wikipedia works regardless |
 | `JARVIS_TTS_URL` | `http://127.0.0.1:8770` | The voice service. Empty, or `--no-voice`, and clients synthesise the text themselves |
+| `JARVIS_VOICE_TOKEN` | *(unset)* | Shared secret a voice client must present. Unset is right on loopback; set it before binding anywhere else |
 | `JARVIS_THINK` | `false` | Let a reasoning model think before replying. Costs ~25x latency |
 | `JARVIS_ANTHROPIC_MODEL` | `claude-opus-5` | |
 | `JARVIS_AUTO_EXTRACT` | `true` | Infer facts from conversation, not just explicit ones |

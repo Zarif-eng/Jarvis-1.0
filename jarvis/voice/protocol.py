@@ -65,8 +65,18 @@ def decode(line):
 # ---- client -> brain ----------------------------------------------------
 
 
-def hello(client="unknown"):
-    return {"type": "hello", "client": client, "version": PROTOCOL_VERSION}
+def hello(client="unknown", token=None):
+    """Announce a client. `token` is the shared secret when one is configured.
+
+    Sent in the clear, which is fine and deliberate: the transport is either
+    loopback or Tailscale, both already encrypted, and the point of the token
+    is not confidentiality but distinguishing this user's clients from anything
+    else that can open the socket.
+    """
+    message = {"type": "hello", "client": client, "version": PROTOCOL_VERSION}
+    if token:
+        message["token"] = token
+    return message
 
 
 def utterance(text, endpoint_ms=None):
@@ -139,3 +149,9 @@ def timing(**stages):
 
 def error(text):
     return {"type": "error", "text": text}
+
+
+def denied(reason="authentication required"):
+    """Refuse a client, then hang up. Distinct from `error`, which is for a bad
+    frame in an otherwise legitimate session."""
+    return {"type": "denied", "reason": reason}
