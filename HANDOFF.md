@@ -697,9 +697,10 @@ Each was found by running the thing for real, not by reading the code.
   - **False triggers**, which stop being cosmetic in phase 4 when the agent can
     place calls. Any outbound or destructive action needs confirmation.
 
-  Worth considering: gate listening to a keypress or the Action Button rather
-  than running the recogniser continuously, and only fall back to always-on
-  when charging.
+  **Decided 18 August: accepted for now.** The eventual fix is a setting that
+  swaps the wake word for a hotkey or the Action Button, rather than always
+  listening — not a bug fix but a mode the user chooses. Note barge-in made
+  this slightly worse: the microphone now stays open during replies too.
 - **Barge-in — built, not yet confirmed at runtime.** The microphone now stays
   open while Jarvis speaks and his own voice is subtracted from what the
   recogniser hears, using macOS `setVoiceProcessingEnabled` on both the input
