@@ -1,6 +1,6 @@
 # Jarvis — project handoff
 
-Everything needed to pick this up cold. Written 17 August 2026, end of phase 2.
+Everything needed to pick this up cold. Last revised 18 August 2026.
 **Next up: phase 3 — Raspberry Pi coordinator and Wake-on-LAN.**
 
 ---
@@ -9,14 +9,18 @@ Everything needed to pick this up cold. Written 17 August 2026, end of phase 2.
 
 ### Before touching anything
 
-**Everything is committed and merged to `main`**, HEAD `828355e`, working tree
-clean, 119 tests passing. Confirm before starting:
+**Everything is committed and merged to `main`.** There is no remote — this
+repo has never been pushed anywhere, so `main` on this MacBook is the only copy
+of all of it. Confirm the tree is clean before starting:
 
     cd "~/jarvis" && git status --short && git log --oneline -5
 
+Deliberately no commit hash or test count here: both go stale within a commit
+or two, and a handoff that lies about small things gets distrusted on the large
+ones. Run the checks below and read the real numbers.
+
 `phase-2-voice` is a leftover branch fully contained in `main` and can be
-deleted (`git branch -d phase-2-voice`). There is no remote — this repo has
-never been pushed anywhere, so `main` is the only copy of all of it.
+deleted (`git branch -d phase-2-voice`).
 
 **"Aisha" is a test fixture, not a real person.** It appears throughout the
 tests, the docs and the eval as the canonical example, and the user has
@@ -34,7 +38,7 @@ Mark Carney`) filed as a fact about the user, a captured credential
 Three checks, in ascending cost. Run them now to establish a baseline, and
 again after anything substantial. If a number moves, you did it.
 
-    # 1. 119 tests, ~2s, no model, microphone or voice service needed
+    # 1. the whole suite, ~2s, no model, microphone or voice service needed
     ./.venv/bin/python -m unittest discover -s tests -t .
 
     # 2. latency — needs the PC awake. Run twice: the first run pays
@@ -696,8 +700,22 @@ Each was found by running the thing for real, not by reading the code.
   Worth considering: gate listening to a keypress or the Action Button rather
   than running the recogniser continuously, and only fall back to always-on
   when charging.
-- **No barge-in.** The microphone is shut while Jarvis speaks, so a long reply
-  cannot be interrupted. Proper echo cancellation is the real fix.
+- **Barge-in — built, not yet confirmed at runtime.** The microphone now stays
+  open while Jarvis speaks and his own voice is subtracted from what the
+  recogniser hears, using macOS `setVoiceProcessingEnabled` on both the input
+  and output nodes. Two things are deliberate: echo cancellation is *asked for,
+  never assumed* — `Listener.canHearOverSpeech` records whether it actually
+  enabled, and if it did not the microphone is closed during speech exactly as
+  before — and a single stray word does not count as an interruption
+  (`isDeliberateInterruption`), because cutting him off for a cough is worse
+  than making the user say one more word.
+
+  **Unverified:** the capability was confirmed available on this machine with a
+  standalone probe, and the integration compiles, but the runtime path has not
+  executed — the app was waiting on a TCC consent dialog when it was last
+  launched. Grant the prompts, then check for `echo cancellation on` in
+  `~/.jarvis/voice.log` and try talking over a long answer. Note that
+  rebuilding re-signs the bundle and can make TCC prompt again.
 - **Reply streaming is not built.** Time to first token is 0.31s against
   1.5–2.0s for a whole reply, so streaming into synthesis would help on longer
   answers. The protocol already carries `final` on `speak` frames for it.

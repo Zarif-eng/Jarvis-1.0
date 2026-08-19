@@ -1,10 +1,15 @@
 // The loop: wake word, command, brain, answer, back to listening.
 //
-// The microphone is closed while Jarvis is speaking. Without that he
-// transcribes his own reply, treats it as the next utterance, and answers
-// himself until someone stops him. Barge-in — interrupting him mid-sentence —
-// needs echo cancellation to do properly and is deliberately not attempted
-// here; the microphone simply reopens when he stops.
+// You can interrupt him. The microphone stays open while he speaks and his
+// own voice is subtracted from what the recogniser hears, via macOS's
+// `setVoiceProcessingEnabled` — without that he transcribes his own reply,
+// takes it as the next utterance, and answers himself until someone stops him.
+//
+// Echo cancellation is asked for, never assumed: `Listener.canHearOverSpeech`
+// records whether enabling it actually worked, and if it did not the
+// microphone is simply closed while he talks, exactly as before. A single
+// stray word does not count as an interruption either — see
+// `isDeliberateInterruption`.
 
 import Foundation
 
@@ -116,8 +121,14 @@ final class VoiceLoop {
                 self.onLog?("first audio \(ms)ms after end of speech")
             }
             DispatchQueue.main.async {
-                // Deaf until he stops, or he hears himself.
-                self.listener.mute()
+                // Stay listening if echo cancellation is available, so he can
+                // be interrupted; go deaf otherwise, or he hears himself and
+                // answers his own reply.
+                if self.listener.canHearOverSpeech {
+                    self.listener.reset()   // clear the transcript, keep the ears
+                } else {
+                    self.listener.mute()
+                }
                 self.state = .speaking
             }
         }
@@ -125,7 +136,8 @@ final class VoiceLoop {
         speaker.onFinish = { [weak self] in
             guard let self = self else { return }
             DispatchQueue.main.async {
-                // Fresh ears: unmute and drop whatever leaked in.
+                // Fresh ears: unmute and drop whatever leaked in. Harmless
+                // when never muted, and it still clears the transcript.
                 self.listener.unmute()
                 self.state = self.alwaysOn ? .armed : .idle
                 self.onLog?("listening again")
@@ -145,6 +157,18 @@ final class VoiceLoop {
     // MARK: - Turns
 
     private func handleEndpoint(_ transcript: String, endedAt: Date) {
+        // Spoken over. Stop talking and take the new utterance as the turn —
+        // this is the whole point of keeping the microphone open, and it only
+        // reaches here at all when echo cancellation is on, because otherwise
+        // the listener is muted and produces no endpoint.
+        if state == .speaking, listener.canHearOverSpeech,
+           isDeliberateInterruption(transcript) {
+            onLog?("interrupted")
+            speaker.stop()
+            state = .armed
+            // Falls through: what was said while he talked is the next turn.
+        }
+
         guard state == .idle || state == .armed || state == .collecting else { return }
 
         let command = extractCommand(from: transcript)
@@ -174,6 +198,18 @@ final class VoiceLoop {
             // still attached to the front of it.
             listener.reset()
         }
+    }
+
+    /// Guards against echo cancellation leaving a trace, a cough, or the tail
+    /// of his own sentence tripping an interruption. Echo cancellation is very
+    /// good but not perfect, and cutting him off mid-answer for a stray
+    /// syllable is worse than making the user say one more word.
+    private func isDeliberateInterruption(_ transcript: String) -> Bool {
+        let words = transcript.split(whereSeparator: { $0 == " " || $0 == "\n" })
+        if words.count >= 2 { return true }
+        // A single word only counts if it is the wake word — "Jarvis" alone is
+        // exactly how someone cuts a butler off.
+        return transcript.lowercased().contains("jarvis")
     }
 
     private enum Command {

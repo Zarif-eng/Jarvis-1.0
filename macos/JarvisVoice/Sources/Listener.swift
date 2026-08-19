@@ -48,7 +48,22 @@ final class Listener {
     /// Audio is dropped rather than the engine stopped while Jarvis speaks.
     /// Tearing the engine down and back up per turn is slow and can fail;
     /// ignoring buffers cannot.
+    ///
+    /// With echo cancellation available this is only used for shutdown and
+    /// for the moment right after a reply — see `listenWhileSpeaking`.
     private var muted = false
+
+    /// Keep listening while Jarvis talks, so he can be interrupted.
+    ///
+    /// Only safe with acoustic echo cancellation: without it the recogniser
+    /// hears his own voice, treats it as the next utterance, and he answers
+    /// himself. macOS provides AEC through `setVoiceProcessingEnabled`, which
+    /// subtracts the output signal from the input — verified available on this
+    /// machine before any of this was written.
+    ///
+    /// Set from `start()` according to whether enabling it actually succeeded,
+    /// never assumed.
+    private(set) var canHearOverSpeech = false
 
     /// Names to bias recognition towards, sent by the brain on connect: the
     /// wake word, the vocabulary Jarvis talks about itself with, and every
@@ -193,6 +208,26 @@ final class Listener {
 
         if !engine.isRunning {
             let input = engine.inputNode
+
+            // Echo cancellation, which is what makes barge-in possible at all.
+            // It changes the input format, so it must be enabled *before* the
+            // format is read — reading first and enabling after installs a tap
+            // expecting the wrong shape and the engine refuses to start.
+            if !canHearOverSpeech {
+                do {
+                    try input.setVoiceProcessingEnabled(true)
+                    try engine.outputNode.setVoiceProcessingEnabled(true)
+                    canHearOverSpeech = true
+                    onStatus?("echo cancellation on — you can interrupt")
+                } catch {
+                    // Not fatal. Without it the microphone is simply closed
+                    // while he speaks, which is how this worked before.
+                    canHearOverSpeech = false
+                    onStatus?("no echo cancellation (\(error.localizedDescription)) "
+                        + "— interrupting disabled")
+                }
+            }
+
             let format = input.inputFormat(forBus: 0)
             input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 1024, format: format) {
